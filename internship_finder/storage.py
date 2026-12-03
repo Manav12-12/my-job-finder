@@ -18,7 +18,9 @@ CREATE TABLE IF NOT EXISTS sources (
 CREATE TABLE IF NOT EXISTS jobs (
     url TEXT PRIMARY KEY,
     details TEXT NOT NULL,
-    applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1))
+    applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1)),
+    saved INTEGER NOT NULL DEFAULT 0 CHECK (saved IN (0, 1)),
+    first_seen TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS job_sources (
     source TEXT NOT NULL REFERENCES sources(source),
@@ -62,7 +64,21 @@ class Store:
         self._connection = sqlite3.connect(path)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
-        self._connection.executescript(f"BEGIN;\n{_SCHEMA}\nCOMMIT;")
+        try:
+            with self._connection as connection:
+                connection.executescript(f"BEGIN IMMEDIATE;\n{_SCHEMA}")
+                columns = {row["name"] for row in connection.execute("PRAGMA table_info(jobs)")}
+                if "saved" not in columns:
+                    connection.execute(
+                        "ALTER TABLE jobs ADD COLUMN saved INTEGER NOT NULL DEFAULT 0 "
+                        "CHECK (saved IN (0, 1))"
+                    )
+                if "first_seen" not in columns:
+                    connection.execute("ALTER TABLE jobs ADD COLUMN first_seen TEXT")
+                    connection.execute(f"UPDATE jobs SET first_seen = {_NOW}")
+        except Exception:
+            self._connection.close()
+            raise
 
     def refresh(self, source: str, jobs: Iterable[Mapping[str, object]]) -> None:
         """Commit a successful snapshot, retaining listings absent from it as stale."""
@@ -89,8 +105,8 @@ class Store:
             )
             connection.execute("UPDATE job_sources SET stale = 1 WHERE source = ?", (source,))
             connection.executemany(
-                """
-                INSERT INTO jobs (url, details) VALUES (?, ?)
+                f"""
+                INSERT INTO jobs (url, details, first_seen) VALUES (?, ?, {_NOW})
                 ON CONFLICT (url) DO UPDATE SET details = excluded.details
                 """,
                 listings.items(),
@@ -105,12 +121,22 @@ class Store:
 
     def jobs(self) -> list[dict]:
         """Return all known listings with provenance and aggregate freshness."""
+        return self._jobs(saved_only=False)
+
+    def saved_jobs(self) -> list[dict]:
+        """Return bookmarked listings, including stale and expired listings."""
+        return self._jobs(saved_only=True)
+
+    def _jobs(self, *, saved_only: bool) -> list[dict]:
         rows = self._connection.execute(
             """
-            SELECT jobs.url, jobs.details, jobs.applied, job_sources.source, job_sources.stale
+            SELECT jobs.url, jobs.details, jobs.applied, jobs.saved, jobs.first_seen,
+                   job_sources.source, job_sources.stale
             FROM jobs JOIN job_sources USING (url)
+            WHERE NOT ? OR jobs.saved = 1
             ORDER BY jobs.url, job_sources.source
-            """
+            """,
+            (saved_only,),
         )
         listings = {}
         for row in rows:
@@ -120,6 +146,8 @@ class Store:
                     **json.loads(row["details"]),
                     "url": url,
                     "applied": bool(row["applied"]),
+                    "saved": bool(row["saved"]),
+                    "first_seen": row["first_seen"],
                     "sources": [],
                     "stale": True,
                 }
@@ -136,10 +164,26 @@ class Store:
                 (int(bool(applied)), _canonical_url(url)),
             )
 
+    def set_saved(self, url: str, saved: bool) -> None:
+        """Update the bookmark status of a known listing."""
+        with self._connection as connection:
+            connection.execute(
+                "UPDATE jobs SET saved = ? WHERE url = ?",
+                (int(bool(saved)), _canonical_url(url)),
+            )
+
     def sources(self) -> list[dict]:
-        """Return the latest refresh outcome and last success for each source."""
+        """Return refresh outcomes and counts, with no count before a first success."""
         rows = self._connection.execute(
-            "SELECT source, status, error, last_attempt, last_success FROM sources ORDER BY source"
+            """
+            SELECT source, status, error, last_attempt, last_success,
+                   CASE WHEN last_success IS NOT NULL THEN (
+                       SELECT COUNT(*) FROM job_sources
+                       WHERE job_sources.source = sources.source AND stale = 0
+                   ) END AS count
+            FROM sources
+            ORDER BY source
+            """
         )
         return [dict(row) for row in rows]
 
