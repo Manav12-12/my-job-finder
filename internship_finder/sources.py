@@ -1,0 +1,341 @@
+"""Fetch public job boards and explicitly authorized import feeds."""
+
+import json
+import re
+from collections.abc import Iterable, Mapping
+from html import unescape
+from html.parser import HTMLParser
+from urllib.parse import quote, urlencode, urljoin, urlsplit
+from urllib.request import Request, urlopen
+from xml.etree import ElementTree
+
+
+ENDPOINTS = {
+    "greenhouse": "https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true",
+    "lever": "https://api.lever.co/v0/postings/{board}",
+    "ashby": "https://api.ashbyhq.com/posting-api/job-board/{board}",
+}
+ELIGIBILITIES = {"worldwide", "india", "restricted", "uncertain", "bengaluru-hybrid"}
+ROLE_PATTERNS = {
+    "cybersecurity": r"\b(?:cyber[\s-]*security|(?:application|cloud|information|product|offensive) security|"
+                     r"security (?:engineer\w*|analyst|research\w*|intern\w*)|appsec|infosec|"
+                     r"penetration test\w*|threat (?:intelligence|research|detection)|incident response|"
+                     r"soc (?:analyst|intern))\b",
+    "machine-learning": r"\b(?:ai|ml|artificial intelligence|machine learning|deep learning|"
+                        r"applied scientist|computer vision|nlp|natural language processing|"
+                        r"generative ai|llms?|data scien\w*)\b",
+}
+EMPLOYMENT_PATTERNS = {
+    "internship": r"\b(?:intern(?:ship)?s?|co[\s-]?op)\b",
+    "part-time": r"\bpart[\s-]?time\b",
+    "contract": r"\b(?:contract(?:or)?|freelance|fractional|temporary)\b",
+    "full-time": r"\bfull[\s-]?time\b",
+}
+WORLD = (
+    r"\b(?:remote(?:ly)?(?: work)?\s*[-:]?\s*world[\s-]?wide|"
+    r"(?:work|hire|hiring) from anywhere in the world|"
+    r"(?:work|hire|hiring) from anywhere(?=\s*[.!?\n]|$)|"
+    r"(?:applications|applicants|candidates) (?:are )?(?:welcome|accepted) from anywhere in the world)\b"
+)
+INDIA = r"\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|gurugram|gurgaon|chennai|noida|kolkata|ahmedabad|kochi)\b"
+BENGALURU = r"\b(?:bengaluru|bangalore)\b"
+MODE = r"\b(?:remote|virtual|distributed|hybrid|on[\s-]?site|in[\s-]?office)\b"
+PHYSICAL = r"\b(?:on[\s-]?site|in[\s-]?office)\b"
+RESTRICTION = (
+    r"\b(?:must (?:currently )?(?:be |live |reside |work |have (?:work )?authorization )"
+    r"(?:based |located )?(?:in|within|from)|"
+    r"(?:only|exclusively) (?:open to|available to|in|from|within)|"
+    r"(?:candidates|applicants) (?:based|located|residing) in|"
+    r"(?:can|able to) (?:work|hire) (?:remotely )?from|"
+    r"(?:work|working|hire|hiring) from anywhere (?:in|within)|"
+    r"(?:can )?work remotely (?:from|in|within))\s+([^!?\n]+?)(?:\.(?=\s|$)|[!?\n]|$)"
+)
+INDIA_EXCLUSION = r"\b(?:except|excluding|outside|not (?:available |eligible )?(?:in|from))\s+india\b"
+LOCATION_PLACEHOLDER = r"(?:anywhere|global|unspecified|unknown|n/?a|tbd)?"
+
+
+class _DescriptionParser(HTMLParser):
+    breaks = {"address", "article", "br", "div", "h1", "h2", "h3", "h4", "h5", "h6",
+              "li", "p", "section", "tr", "ul", "ol"}
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"script", "style"} and not self.hidden:
+            self.hidden = tag
+        if tag in self.breaks and not self.hidden:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag == self.hidden:
+            self.hidden = None
+        if tag in self.breaks and not self.hidden:
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(data)
+
+
+def _text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _plain(value):
+    parser = _DescriptionParser()
+    parser.feed(unescape(_text(value)))
+    parser.close()
+    lines = (" ".join(line.split()) for line in "".join(parser.parts).splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+def _object(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _array(value):
+    return value if isinstance(value, list) else []
+
+
+def _http_url(value):
+    try:
+        parts = urlsplit(value)
+        return parts.scheme in {"http", "https"} and bool(parts.hostname) and parts.username is None
+    except ValueError:
+        return False
+
+
+def _bounded_int(config, key, default, maximum):
+    value = config.get(key, default)
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ValueError(f"http.{key} must be an integer from 1 to {maximum}")
+    return value
+
+
+def _read(url, timeout, max_bytes):
+    if not _http_url(url):
+        raise ValueError(f"Invalid HTTP(S) feed URL: {url!r}")
+    request = Request(url, headers={
+        "User-Agent": "InternshipFinder/1.0",
+        "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml",
+    })
+    with urlopen(request, timeout=timeout) as response:
+        body = response.read(max_bytes + 1)
+    if len(body) > max_bytes:
+        raise ValueError(f"Feed response exceeds {max_bytes} bytes")
+    return body
+
+
+def _rss_rows(body, url):
+    # The importer only needs ordinary RSS/Atom and does not accept DTDs.
+    if b"<!doctype" in body.replace(b"\0", b"").lower():
+        raise ValueError("RSS/Atom feeds must not contain a doctype")
+    root = ElementTree.fromstring(body)
+    for entry in root.iter():
+        if entry.tag.rsplit("}", 1)[-1] not in {"item", "entry"}:
+            continue
+        fields = {}
+        for child in entry:
+            key = child.tag.rsplit("}", 1)[-1]
+            if key == "link":
+                link = _text(child.get("href") or child.text)
+                if link and child.get("rel", "alternate") == "alternate":
+                    fields.setdefault("url", urljoin(url, link))
+            else:
+                fields[key] = "".join(child.itertext())
+        fields["description"] = (
+            fields.get("encoded") or fields.get("description")
+            or fields.get("content") or fields.get("summary")
+        )
+        yield fields
+
+
+def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
+    if provider in {"json", "rss"}:
+        if source.get("authorized") is not True:
+            return
+        url = _text(source.get("url"))
+    else:
+        board = _text(source.get("board"))
+        if not re.fullmatch(r"[\w-]+", board, re.ASCII):
+            raise ValueError(f"Invalid {provider} board: {board!r}")
+        url = ENDPOINTS[provider].format(board=quote(board, safe=""))
+        if provider == "lever" and source.get("region") == "eu":
+            url = url.replace("api.lever.co", "api.eu.lever.co", 1)
+
+    if provider == "lever":
+        for page in range(max_pages):
+            query = urlencode({"mode": "json", "skip": page * page_size, "limit": page_size})
+            rows = json.loads(_read(f"{url}?{query}", timeout, max_bytes))
+            if not isinstance(rows, list):
+                raise ValueError("Expected a list of Lever postings")
+            yield from rows
+            if len(rows) < page_size:
+                break
+        return
+
+    body = _read(url, timeout, max_bytes)
+    if provider == "rss":
+        yield from _rss_rows(body, url)
+        return
+    payload = json.loads(body)
+    rows = payload if provider == "json" and isinstance(payload, list) else _object(payload).get("jobs")
+    if not isinstance(rows, list):
+        raise ValueError(f"Expected a list of {provider} postings")
+    yield from rows
+
+
+def _location(value):
+    if isinstance(value, dict):
+        return _text(value.get("name") or value.get("location"))
+    return _text(value)
+
+
+def _address(value):
+    address = _object(value)
+    address = _object(address.get("postalAddress", address))
+    fields = ("addressLocality", "addressRegion", "addressCountry")
+    return ", ".join(filter(None, (_text(address.get(field)) for field in fields)))
+
+
+def _provider_fields(row, provider):
+    """Map provider fields to import fields before applying shared normalization."""
+    if provider == "greenhouse":
+        return {
+            "title": row.get("title"), "url": row.get("absolute_url"),
+            "description": row.get("content"), "location": row.get("location"),
+        }
+    if provider == "lever":
+        categories = _object(row.get("categories"))
+        return {
+            "title": row.get("text"), "url": row.get("hostedUrl") or row.get("applyUrl"),
+            "description": "\n".join(filter(None, (
+                _plain(row.get("descriptionPlain") or row.get("description")),
+                *(_plain(f"{item.get('text', '')}\n{item.get('content', '')}")
+                  for item in _array(row.get("lists")) if isinstance(item, dict)),
+                _plain(row.get("additionalPlain") or row.get("additional")),
+            ))),
+            "location": categories.get("location"), "locations": categories.get("allLocations"),
+            "employment": categories.get("commitment"), "workplace": row.get("workplaceType"),
+            "country": row.get("country"),
+        }
+    if provider == "ashby":
+        secondary = [_object(item) for item in _array(row.get("secondaryLocations"))]
+        return {
+            "title": row.get("title"), "url": row.get("jobUrl") or row.get("applyUrl"),
+            "description": row.get("descriptionPlain") or row.get("descriptionHtml"),
+            "location": row.get("location"),
+            "locations": [_address(row.get("address")), *(_location(item) for item in secondary),
+                          *(_address(item.get("address")) for item in secondary)],
+            "employment": row.get("employmentType"),
+            "workplace": row.get("workplaceType") or ("remote" if row.get("isRemote") is True else ""),
+        }
+    return row
+
+
+def _eligibility(location, workplace, title, description, explicit, country):
+    location, workplace, title, description = (
+        value.lower() for value in (location, workplace, title, description)
+    )
+    labels = f"{location} {workplace} {title}"
+    if explicit == "restricted" or re.search(INDIA_EXCLUSION, f"{labels}\n{description}"):
+        return "restricted"
+    limits = re.findall(RESTRICTION, f"{location}\n{description}")
+    if any(not re.search(f"{INDIA}|{WORLD}|anywhere in the world", limit)
+           and not re.fullmatch(r"(?:anywhere|the world|worldwide)", limit.strip()) for limit in limits):
+        return "restricted"
+    if re.search(r"\bhybrid\b", labels) or workplace == "hybrid":
+        if re.search(BENGALURU, location) or explicit == "bengaluru-hybrid":
+            return "bengaluru-hybrid"
+        return "restricted" if location else "uncertain"
+    if re.search(PHYSICAL, labels):
+        return "restricted"
+    if re.search(INDIA, location) or any(re.search(INDIA, limit) for limit in limits):
+        return "india"
+    if explicit == "india" or re.search(
+        r"\b(?:work remotely|remote work|remote role|remote position) (?:from|in|within)\s+india\b",
+        description,
+    ):
+        return "india"
+
+    region = re.sub(MODE, "", location)
+    region = re.sub(r"[\W_]+", " ", region).strip()
+    worldwide_label = re.fullmatch(
+        r"(?:world\s?wide|anywhere in the world)(?: anywhere)?", region
+    )
+    if region and not worldwide_label and not re.fullmatch(LOCATION_PLACEHOLDER, region):
+        return "restricted"
+    if worldwide_label or explicit == "worldwide" or re.search(WORLD, description):
+        return "worldwide"
+    if country:
+        return "india" if country.upper() == "IN" else "restricted"
+    if explicit == "bengaluru-hybrid":
+        return explicit
+    return "uncertain"
+
+
+def _normalize(row, source, provider):
+    if not isinstance(row, dict) or (provider == "ashby" and row.get("isListed") is False):
+        return None
+    fields = _provider_fields(row, provider)
+    title = _text(fields.get("title"))
+    url = _text(fields.get("url") or fields.get("link"))
+    company = _text(fields.get("company") or source.get("company") or source.get("board"))
+    if not title or not company or not _http_url(url):
+        return None
+    category = next(
+        (name for name, pattern in ROLE_PATTERNS.items() if re.search(pattern, title, re.I)),
+        "",
+    )
+    if not category:
+        return None
+    employment_text = _text(fields.get("employment"))
+    employment = next(
+        (name for name, pattern in EMPLOYMENT_PATTERNS.items()
+         if re.search(pattern, f"{title} {employment_text}", re.I)),
+        "unspecified",
+    )
+    description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
+    locations = [_location(fields.get("location")), *map(_location, _array(fields.get("locations")))]
+    location = "; ".join(dict.fromkeys(filter(None, locations)))
+    eligibility = _eligibility(
+        location, _text(fields.get("workplace")), title, description,
+        _text(fields.get("eligibility")), _text(fields.get("country")),
+    )
+    return {
+        "url": url,
+        "title": title,
+        "company": company,
+        "description": description,
+        "location": location,
+        "eligibility": eligibility,
+        "employment": employment,
+        "category": category,
+    }
+
+
+def fetch(config: Mapping) -> Iterable[dict[str, str]]:
+    """Yield normalized postings using the configuration documented in README.md."""
+    http = config.get("http", {})
+    timeout = _bounded_int(http, "timeout_seconds", 10, 60)
+    max_bytes = _bounded_int(http, "max_bytes", 8 * 1024 * 1024, 32 * 1024 * 1024)
+    page_size = _bounded_int(http, "page_size", 100, 100)
+    max_pages = _bounded_int(http, "max_pages", 20, 100)
+    filters = config.get("filters", {})
+    eligibility = set(filters.get("eligibility", ELIGIBILITIES - {"restricted"}))
+    employment = set(filters.get("employment", {"internship", "part-time", "contract", "unspecified"}))
+    categories = set(filters.get("categories", ROLE_PATTERNS))
+    for source in config.get("sources", []):
+        if source.get("enabled") is False:
+            continue
+        provider = source.get("type")
+        if provider not in {*ENDPOINTS, "json", "rss"}:
+            raise ValueError(f"Unsupported source type: {provider!r}")
+        for row in _rows(source, provider, timeout, max_bytes, page_size, max_pages):
+            job = _normalize(row, source, provider)
+            if (job and job["eligibility"] in eligibility and job["employment"] in employment
+                    and job["category"] in categories):
+                yield job
