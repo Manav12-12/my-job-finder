@@ -44,7 +44,8 @@ def fixture():
             jobs.extend([
                 dict(url=JOB + "fallback", title="Python fallback", employment="contract", eligibility="india"),
                 dict(url=JOB + "excluded", title="Python restricted", employment="contract", eligibility="restricted"),
-                dict(url=JOB + "intern", title="Python internship", employment="internship"),
+                dict(url=JOB + "intern", title="Python internship", employment="internship",
+                     description="Build and test machine learning models. " * 8 + "Full description ending."),
                 dict(url=JOB + "apprentice", title="Python apprenticeship", employment="apprenticeship"),
                 dict(url=JOB + "expired", title="Expired bookmark", employment="contract", expires_at=1),
             ])
@@ -94,13 +95,17 @@ class WorkspaceTests(unittest.TestCase):
         return html
 
     def test_routes_and_expired_saved_listing(self):
-        for path, title in (("/internships", "Python internship"),
-                            ("/apprenticeships", "Python apprenticeship")):
-            html = self.page(path)
-            self.assertIn(f'href="{path}" aria-current="page"', html)
-            self.assertIn(title, html)
-            self.assertEqual(html.count('<article class="listing">'), 1)
-        self.assertNotIn("Expired bookmark", self.page("/jobs"))
+        html = self.page("/internships?employment=internship")
+        self.assertIn('href="/internships" aria-current="page"', html)
+        self.assertIn("Python internship", html)
+        self.assertIn("Python apprenticeship", html)
+        self.assertEqual(html.count('<article class="listing">'), 2)
+        status, headers, _ = self.request("/apprenticeships?q=Python")
+        self.assertEqual(status, 302)
+        self.assertIn("Location: /internships?q=Python", headers)
+        jobs = self.page("/jobs")
+        self.assertNotIn("Expired bookmark", jobs)
+        self.assertNotIn("Python apprenticeship", jobs)
         self.assertIn("Expired bookmark", self.page("/saved"))
         self.assertEqual(self.request("/unknown")[0], 404)
 
@@ -200,10 +205,17 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             self.assertIn("eligibility=india&after=", page.url)
             expect(page.locator(".listing")).to_have_count(4)
             for view, title in (("Internships", "Python internship"),
-                                ("Apprenticeships", "Python apprenticeship"),
                                 ("Sources", "Source health")):
                 page.get_by_role("link", name=view, exact=True).click()
                 expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
+                if view == "Internships":
+                    expect(page.get_by_role("heading", name="Python apprenticeship", exact=True)).to_be_visible()
+                    card = page.get_by_role("article").filter(has_text="Python internship")
+                    expect(card.get_by_text("Full description ending.", exact=False)).to_be_hidden()
+                    card.get_by_text("Read full description", exact=True).click()
+                    expect(card.get_by_text("Full description ending.", exact=False)).to_be_visible()
+                    card.get_by_text("Show less", exact=True).click()
+                    expect(card.get_by_text("Full description ending.", exact=False)).to_be_hidden()
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
             expect(page.get_by_text("Every 48 hours")).to_be_visible()
             expect(page.get_by_text("Source outage")).to_be_visible()

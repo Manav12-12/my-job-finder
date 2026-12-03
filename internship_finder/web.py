@@ -29,11 +29,10 @@ PAGE_SIZE = 12
 VIEWS = {
     "/jobs": "Jobs",
     "/internships": "Internships",
-    "/apprenticeships": "Apprenticeships",
     "/saved": "Saved",
     "/sources": "Sources",
 }
-EMPLOYMENT_VIEWS = {"/internships": "internship", "/apprenticeships": "apprenticeship"}
+INTERNSHIP_TYPES = {"internship", "apprenticeship"}
 WORKSPACE_PATHS = {"/", *VIEWS}
 FILTERS = {
     "category": "Category",
@@ -261,6 +260,26 @@ def fit_details(resume, description):
     return f'<details class="fit"><summary>{heading}</summary><dl>{"".join(criteria)}</dl></details>'
 
 
+def description_preview(description):
+    condensed = " ".join(description.split())
+    if not condensed:
+        return ""
+    if len(condensed) <= 210:
+        return f'<p class="description-preview">{escape(condensed)}</p>'
+    preview = condensed[:210].rsplit(" ", 1)[0] or condensed[:210]
+    return (
+        '<details class="description-disclosure">'
+        f'<summary><span class="description-preview">{escape(preview)}…</span>'
+        '<span class="expand-description">Read full description</span>'
+        '<span class="collapse-description">Show less</span></summary>'
+        f'<p class="description">{escape(description)}</p></details>'
+    )
+
+
+def employment_group(employment):
+    return "internship" if employment in INTERNSHIP_TYPES else employment
+
+
 def listing(job, resume, target, now):
     title = escape(str(job.get("title", "Untitled listing")))
     company = escape(str(job.get("company", "")))
@@ -278,7 +297,7 @@ def listing(job, resume, target, now):
         valid_apply = False
     apply_link = f'<a class="button primary" href="{escape(apply_url) if valid_apply else url}" rel="noreferrer">Apply on source</a>'
     date, date_kind = publication(job)
-    employment = option_label(job.get("employment") or "job")
+    employment = option_label(employment_group(job.get("employment")) or "job")
     eligibility = option_label(job.get("eligibility") or "uncertain")
     state = listing_state(job, now)
     category = option_label(job["category"]) if job.get("category") else ""
@@ -307,9 +326,9 @@ def listing(job, resume, target, now):
   <h3 tabindex="-1"><a href="{url}" rel="noreferrer">{title}</a></h3>
   <p class="meta">{company}{' · ' + location if location else ''}</p>
   <p class="meta">{date_kind}: {date_label(date)}</p>
+  {description_preview(description)}
   <div class="actions">{apply_link}{''.join(actions)}</div>
   {fit_details(resume, description)}
-  <details><summary>Listing description</summary><p class="description">{escape(description)}</p></details>
   <p class="meta provenance">Sources: {provenance}</p>
 </article>"""
 
@@ -385,11 +404,12 @@ def listing_state(job, now):
 def catalog_section(jobs, resume, path, query, now):
     if path != "/saved":
         jobs = [job for job in jobs if job.get("expires_at") is None or job["expires_at"] > now]
-    if path in EMPLOYMENT_VIEWS:
-        jobs = [job for job in jobs if job.get("employment") == EMPLOYMENT_VIEWS[path]]
+    if path == "/internships":
+        jobs = [job for job in jobs if job.get("employment") in INTERNSHIP_TYPES]
     elif path == "/jobs":
-        jobs = [job for job in jobs if job.get("employment") not in EMPLOYMENT_VIEWS.values()]
+        jobs = [job for job in jobs if job.get("employment") not in INTERNSHIP_TYPES]
     selected = {key: query.get(key, [""])[0] for key in FILTERS}
+    selected["employment"] = employment_group(selected["employment"])
     search = query.get("q", [""])[0]
     terms = search.casefold().split()
     options = {
@@ -397,6 +417,7 @@ def catalog_section(jobs, resume, path, query, now):
         for key in ("category", "eligibility", "employment")
     }
     statuses = {"current", "stale"}
+    options["employment"] = {employment_group(value) for value in options["employment"]}
     if path == "/saved":
         statuses.add("expired")
     options.update(applied={"applied", "not-applied"}, freshness=statuses)
@@ -411,7 +432,8 @@ def catalog_section(jobs, resume, path, query, now):
 
     results = []
     for job in jobs:
-        fields = {**job, "applied": "applied" if job["applied"] else "not-applied",
+        fields = {**job, "employment": employment_group(job.get("employment")),
+                  "applied": "applied" if job["applied"] else "not-applied",
                   "freshness": listing_state(job, now)}
         if any(value and fields.get(key) != value for key, value in selected.items()):
             continue
@@ -543,6 +565,13 @@ class CatalogHandler(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.FORBIDDEN, "Invalid Host")
             return
         path, _, query = self.path.partition("?")
+        if path == "/apprenticeships":
+            try:
+                target = form_destination("/internships?" + query)
+            except ValueError:
+                target = "/internships"
+            self.respond(HTTPStatus.FOUND, location=target)
+            return
         assets = {
             "/assets/workspace.css": ("workspace.css", "text/css"),
             "/assets/workspace.js": ("workspace.js", "text/javascript"),

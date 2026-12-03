@@ -14,9 +14,10 @@ python -m internship_finder serve
 
 Open `http://127.0.0.1:8765` in your browser.
 Use `serve --port 9000` to choose another port.
-Choose **Jobs** for other employment types, **Internships** or **Apprenticeships** for dedicated listings, or **Saved** for your bookmarks.
+Choose **Jobs** for other employment types, **Internships** for internships and apprenticeships together, or **Saved** for your bookmarks.
 The home view combines all listing types.
 Search looks across listing titles, companies, locations, and descriptions.
+Cards preview long descriptions and provide **Read full description** to expand them.
 Use the category, eligibility, employment, application, and listing-status filters to narrow results.
 Listings sort newest first using the source publication date when available.
 When publication is unknown, the card labels its first-seen date separately.
