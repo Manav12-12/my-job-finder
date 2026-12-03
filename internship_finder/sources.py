@@ -7,8 +7,9 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
-from time import time
+from time import sleep, time
 from urllib.parse import quote, urlencode, urljoin, urlsplit
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
@@ -23,6 +24,8 @@ PUBLIC_FEEDS = {
     "jobicy": "https://jobicy.com/api/v2/remote-jobs?count=100",
     "himalayas": "https://himalayas.app/jobs/api/search",
     "weworkremotely": "https://weworkremotely.com/remote-jobs.rss",
+    "internscan": "https://internscan.vercel.app/in/api/active.json",
+    "atrisi": "https://atrisi.org/collaborate/ml-ai-intern",
 }
 DEFAULT_ELIGIBILITIES = {"worldwide", "india", "uncertain", "bengaluru-hybrid"}
 PUBLICATION_FIELDS = {
@@ -32,6 +35,8 @@ PUBLICATION_FIELDS = {
     "jobicy": "pubDate",
     "weworkremotely": "pubDate",
     "json": "published_at",
+    "internscan": "posted",
+    "atrisi": "datePosted",
 }
 ROLE_PATTERNS = {
     "cybersecurity": r"\b(?:cyber[\s-]*security|(?:application|cloud|information|product|offensive) security|"
@@ -140,7 +145,7 @@ def _read(url, timeout, max_bytes):
         raise ValueError(f"Invalid HTTP(S) feed URL: {url!r}")
     request = Request(url, headers={
         "User-Agent": "InternshipFinder/1.0",
-        "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml",
+        "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/html",
     })
     with urlopen(request, timeout=timeout) as response:
         body = response.read(max_bytes + 1)
@@ -173,6 +178,33 @@ def _rss_rows(body, url):
         yield fields
 
 
+class JobPostingMarkup(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.chunks = None
+        self.postings = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script" and dict(attrs).get("type") == "application/ld+json":
+            self.chunks = []
+
+    def handle_data(self, data):
+        if self.chunks is not None:
+            self.chunks.append(data)
+
+    def handle_endtag(self, tag):
+        if tag != "script" or self.chunks is None:
+            return
+        content = "".join(self.chunks)
+        self.chunks = None
+        try:
+            value = json.loads(content)
+        except ValueError:
+            return
+        rows = value if isinstance(value, list) else _array(_object(value).get("@graph")) or [value]
+        self.postings.extend(row for row in rows if _object(row).get("@type") == "JobPosting")
+
+
 def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
     if provider in {"json", "rss"}:
         if source.get("authorized") is not True:
@@ -203,22 +235,41 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         queries = source.get("queries", ["machine learning", "cybersecurity", "ai research", "agentic ai"])
         if not isinstance(queries, list) or not queries or any(not _text(term) for term in queries):
             raise ValueError("Himalayas queries must be a nonempty list of search terms")
-        for term in dict.fromkeys(queries):
+        searches = [(term, "Intern,Part Time,Contractor,Temporary") for term in dict.fromkeys(queries)]
+        if source.get("internship_search") is True:
+            searches.insert(0, ("", "Intern"))
+        for term, employment in searches:
             for page in range(1, max_pages + 1):
-                query = urlencode({
+                params = {
                     "q": term, "country": "IN", "page": page,
-                    "employment_type": "Intern,Part Time,Contractor,Temporary",
-                })
-                payload = _object(json.loads(_read(f"{url}?{query}", timeout, max_bytes)))
+                    "employment_type": employment,
+                }
+                if not term:
+                    params = {key: value for key, value in params.items() if key != "q"}
+                    params["sort"] = "recent"
+                payload = _object(json.loads(_read_himalayas(f"{url}?{urlencode(params)}", timeout, max_bytes)))
                 rows = payload.get("jobs")
                 if not isinstance(rows, list):
                     raise ValueError("Expected a list of Himalayas postings")
                 yield from rows
-                if len(rows) < 20 or (type(payload.get("totalCount")) is int and page * 20 >= payload["totalCount"]):
+                if not rows:
                     break
         return
 
-    body = _read(url, timeout, max_bytes)
+    try:
+        body = _read(url, timeout, max_bytes)
+    except HTTPError as error:
+        if provider == "atrisi" and error.code in (404, 410):
+            return
+        raise
+    if provider == "atrisi":
+        parser = JobPostingMarkup()
+        parser.feed(body.decode("utf-8"))
+        parser.close()
+        if not parser.postings:
+            raise ValueError("ATRISI career page has no readable JobPosting metadata")
+        yield from parser.postings
+        return
     if provider in {"rss", "weworkremotely"}:
         yield from _rss_rows(body, url)
         return
@@ -227,6 +278,19 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
     if not isinstance(rows, list):
         raise ValueError(f"Expected a list of {provider} postings")
     yield from rows
+
+
+def _read_himalayas(url, timeout, max_bytes):
+    try:
+        return _read(url, timeout, max_bytes)
+    except HTTPError as error:
+        if error.code != 429:
+            raise
+        retry_after = error.headers.get("Retry-After", "60") if error.headers else "60"
+        if not retry_after.isdigit() or int(retry_after) > 60:
+            raise
+        sleep(max(1, int(retry_after)))
+        return _read(url, timeout, max_bytes)
 
 
 def _location(value):
@@ -251,6 +315,8 @@ def _published_at(row, provider):
     if not value:
         return None
     try:
+        if provider in {"atrisi", "internscan"} and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+            return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
         if provider in {"rss", "weworkremotely"} and row.get("pubDate"):
             published = parsedate_to_datetime(value)
         else:
@@ -268,6 +334,24 @@ def _published_at(row, provider):
 
 def _provider_fields(row, provider):
     """Map provider fields to import fields before applying shared normalization."""
+    if provider == "internscan":
+        return {**row, "employment": "internship", "locations": _array(row.get("locations"))}
+    if provider == "atrisi":
+        organization = _object(row.get("hiringOrganization"))
+        locations = row.get("jobLocation")
+        locations = locations if isinstance(locations, list) else [locations]
+        applicants = row.get("applicantLocationRequirements")
+        applicants = applicants if isinstance(applicants, list) else [applicants]
+        remote = row.get("jobLocationType") == "TELECOMMUTE"
+        return {
+            "title": row.get("title"), "company": organization.get("name"), "url": row.get("url"),
+            "description": row.get("description"), "locations": [_address(item) for item in locations],
+            "employment": "internship" if "INTERN" in _array(row.get("employmentType")) else "",
+            "workplace": "remote" if remote else "",
+            "eligibility": "india" if remote and any(
+                _text(_object(place).get("name")).casefold() == "india" for place in applicants
+            ) else "",
+        }
     if provider == "greenhouse":
         return {
             "title": row.get("title"), "url": row.get("absolute_url"),
@@ -354,10 +438,15 @@ def _eligibility(location, workplace, title, description, explicit, country):
     if any(not re.search(f"{INDIA}|{WORLD}|anywhere in the world", limit)
            and not re.fullmatch(r"(?:anywhere|the world|worldwide)", limit.strip()) for limit in limits):
         return "restricted"
-    if re.search(r"\bhybrid\b", labels) or re.search(
+    office_days = re.search(
+        r"\b(?:in-office days|days? (?:per week )?(?:in|at) (?:the |our )?office)\b", description
+    )
+    if re.search(r"\bhybrid\b", labels) or office_days or re.search(
         r"\bhybrid (?:role|position|work model|work arrangement|work schedule|working model)\b", description
     ):
-        if re.search(BENGALURU, location) or explicit == "bengaluru-hybrid":
+        if re.search(BENGALURU, location) or explicit == "bengaluru-hybrid" or (
+            office_days and re.search(BENGALURU, description[office_days.start():office_days.end() + 60])
+        ):
             return "bengaluru-hybrid"
         return "restricted" if location else "uncertain"
     if re.search(PHYSICAL, labels):

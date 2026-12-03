@@ -87,7 +87,7 @@
     {"type": "greenhouse", "board": "dataiku", "company": "dataiku"},
     {"type": "greenhouse", "board": "fivetran", "company": "fivetran"},
     {"type": "greenhouse", "board": "tigera", "company": "tigera"},
-    {"type": "himalayas", "company": "Himalayas"},
+    {"type": "himalayas", "company": "Himalayas", "internship_search": true},
     {"type": "weworkremotely", "company": "We Work Remotely"},
     {"type": "greenhouse", "board": "cloudsek", "company": "CloudSEK"},
     {"type": "greenhouse", "board": "enterpret", "company": "Enterpret"},
@@ -100,7 +100,9 @@
     {"type": "ashby", "board": "Meraki-Labs", "company": "Meraki Labs"},
     {"type": "ashby", "board": "sarvam", "company": "Sarvam"},
     {"type": "ashby", "board": "altimate", "company": "Altimate.ai"},
-    {"type": "ashby", "board": "ema", "company": "Ema"}
+    {"type": "ashby", "board": "ema", "company": "Ema"},
+    {"type": "internscan", "company": "InternScan"},
+    {"type": "atrisi", "company": "ATRISI"}
   ],
   "source_concurrency": 8
 }

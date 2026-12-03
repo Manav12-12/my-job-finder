@@ -158,7 +158,7 @@ class SourcesTest(unittest.TestCase):
             {**posting, "locationRestrictions": ["IN"], "timezoneRestrictions": []},
             {**posting, "timezoneRestrictions": [-5, -4]},
             {**posting, "expiryDate": 1},
-        ]}], queries=["machine learning"])
+        ]}, {"jobs": []}], queries=["machine learning"])
         self.assertEqual([job["eligibility"] for job in jobs], ["uncertain", "worldwide", "india"])
         self.assertIsNone(jobs[0]["published_at"])
         self.assertEqual(jobs[0]["source_updated_at"], "2025-01-02T00:00:00+00:00")
@@ -175,6 +175,49 @@ class SourcesTest(unittest.TestCase):
         with patch("internship_finder.sources.urlopen", return_value=BytesIO(b"x" * 11)):
             with self.assertRaisesRegex(ValueError, "bytes"):
                 list(fetch(config))
+
+    def test_himalayas_internship_pass_is_separate_from_job_keywords(self):
+        _, calls = self.fetch_rows(
+            "himalayas", [{"jobs": []}, {"jobs": []}],
+            queries=["machine learning"], internship_search=True,
+        )
+        internship, keyword = [parse_qs(urlsplit(call.args[0].full_url).query) for call in calls]
+        self.assertEqual(internship["employment_type"], ["Intern"])
+        self.assertEqual(internship["sort"], ["recent"])
+        self.assertNotIn("q", internship)
+        self.assertEqual(keyword["q"], ["machine learning"])
+
+    def test_recurring_office_days_are_hybrid_even_when_title_says_remote(self):
+        description = "We require two days per week in our office in Bengaluru."
+        jobs, _ = self.fetch_rows("json", [{
+            "jobs": [{"title": TITLE, "url": URL, "location": "Remote - India", "description": description}]
+        }], authorized=True, url=URL)
+        self.assertEqual([job["eligibility"] for job in jobs], ["bengaluru-hybrid"])
+
+    def test_atrisi_reads_structured_india_remote_internship(self):
+        posting = {
+            "@type": "JobPosting", "url": URL, "title": TITLE, "datePosted": "2026-12-01",
+            "description": "Train models.", "hiringOrganization": {"name": "ATRISI"},
+            "jobLocationType": "TELECOMMUTE", "employmentType": ["INTERN"],
+            "applicantLocationRequirements": {"@type": "Country", "name": "India"},
+            "jobLocation": {"address": {"addressLocality": "Bengaluru", "addressCountry": "IN"}},
+        }
+        html = f'<script type="application/ld+json">{json.dumps([posting])}</script>'
+        jobs, _ = self.fetch_rows("atrisi", [html])
+        self.assertEqual([(job["company"], job["eligibility"], job["published_at"]) for job in jobs],
+                         [("ATRISI", "india", "2026-12-01T00:00:00Z")])
+
+    def test_internscan_preserves_apprenticeship_and_excludes_onsite(self):
+        posting = {
+            "company": "Example", "title": "Cybersecurity Apprentice", "url": URL,
+            "posted": "2026-12-01",
+        }
+        jobs, _ = self.fetch_rows("internscan", [{"jobs": [
+            {**posting, "locations": ["Bengaluru, India"]},
+            {**posting, "locations": ["Remote - India"]},
+        ]}])
+        self.assertEqual([(job["employment"], job["eligibility"]) for job in jobs],
+                         [("apprenticeship", "india")])
 
     def test_registry_reports_health_for_every_enabled_source(self):
         config = Path(__file__).resolve().parents[1] / "sources.json"
