@@ -187,6 +187,25 @@ class Store:
         )
         return [dict(row) for row in rows]
 
+    def current_catalog_counts(self) -> dict:
+        """Summarize listings in the latest successful source snapshots."""
+        row = self._connection.execute(
+            """
+            SELECT COUNT(*) AS listings,
+                   COALESCE(SUM(missing_date), 0) AS missing_dates,
+                   COALESCE(SUM(source_count > 1), 0) AS multiple_sources
+            FROM (
+                SELECT COUNT(*) AS source_count,
+                       json_extract(jobs.details, '$.published_at') IS NULL AS missing_date
+                FROM jobs JOIN job_sources USING (url)
+                WHERE job_sources.stale = 0
+                  AND COALESCE(json_extract(jobs.details, '$.expires_at'), unixepoch() + 1) > unixepoch()
+                GROUP BY jobs.url
+            )
+            """
+        ).fetchone()
+        return dict(row)
+
     def record_failure(self, source: str, message: str) -> None:
         """Record a failed attempt while preserving the last successful snapshot."""
         with self._connection as connection:

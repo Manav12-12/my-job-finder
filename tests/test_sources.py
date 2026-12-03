@@ -183,7 +183,7 @@ class SourcesTest(unittest.TestCase):
         successful_source = "greenhouse:enterpret"
         successful_url = "https://boards-api.greenhouse.io/v1/boards/enterpret/jobs?content=true"
         snapshot = json.dumps({"jobs": [{
-            "title": TITLE, "absolute_url": URL, "location": {"name": "Bengaluru"},
+            "title": TITLE, "absolute_url": URL, "location": {"name": "Remote - India"},
         }]}).encode()
 
         def read(url, timeout, max_bytes):
@@ -203,7 +203,7 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual([row["source"] for row in health if row["status"] == "ok"], [successful_source])
         self.assertEqual(len(jobs), 1)
         self.assertEqual(jobs[0]["sources"], [successful_source])
-        self.assertEqual(jobs[0]["eligibility"], "india-onsite")
+        self.assertEqual(jobs[0]["eligibility"], "india")
         self.assertIsNone(jobs[0]["published_at"])
 
     def test_greenhouse_early_career_classes_and_publication_date(self):

@@ -10,7 +10,8 @@ The web evidence below includes both current board views and indexed examples, w
 
 The full CLI refresh recorded 77 source-health entries, all with DNS errors in this workspace.
 The independent web probes reached the Arbeitnow feed and Glean's Greenhouse listing endpoint without the content parameter.
-The configured feeds with descriptions could not be verified through either route, so normalized live yields are unmeasured.
+The Grandmaster independently reached all 12 new boards through the production source adapters outside the worker sandbox.
+Five listings from CloudSEK, Enterpret, and Instawork were onsite-only and returned no matches under the default geography.
 
 | Candidate | Official board evidence | API probe and decision |
 | --- | --- | --- |
@@ -40,7 +41,8 @@ The configured feeds with descriptions could not be verified through either rout
   Lever's public API documentation does not specify a publication field.
   [Greenhouse](https://docs.greenhouse.io/job-board.html) · [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Lever](https://github.com/lever/postings-api) · [Jobicy](https://github.com/Jobicy/remote-jobs-api) · [Remotive](https://github.com/remotive-com/remote-jobs-api) · [Himalayas](https://himalayas.app/api)
 - `apprenticeship` and `internship` are separate employment values.
-  The bundled registry also accepts `india-onsite` for India location evidence without a remote signal, including postings that leave the workplace mode unstated.
+  The classifier can label India location evidence without a remote signal as `india-onsite`.
+  Add this value explicitly to opt into onsite listings.
   Bengaluru hybrid and explicit India-eligible remote roles retain their own values.
   Bare remote and broad, ambiguous regional labels such as APAC remain `uncertain`.
 - The new boards reuse the existing bounded HTTP reads and one request per board per scheduled refresh.

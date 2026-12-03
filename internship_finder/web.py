@@ -338,7 +338,7 @@ def source_health(source, now):
 </article>"""
 
 
-def sources_section(sources, last, error, target, now):
+def sources_section(sources, last, error, counts, target, now):
     next_due = last + REFRESH_INTERVAL if last is not None else None
     schedule = (
         date_label(datetime.fromtimestamp(next_due, timezone.utc))
@@ -348,6 +348,7 @@ def sources_section(sources, last, error, target, now):
         schedule += " · Due"
     refreshed = date_label(datetime.fromtimestamp(last, timezone.utc)) if last is not None else "Never"
     health = "".join(source_health(source, now) for source in sources)
+    succeeded = sum(source["status"] == "ok" for source in sources)
     return f"""
 <section id="sources" aria-labelledby="source-heading">
   <div class="panel schedule">
@@ -359,6 +360,10 @@ def sources_section(sources, last, error, target, now):
       <dt>Refresh cadence</dt><dd>Every 48 hours</dd>
       <dt>Last refresh</dt><dd>{refreshed}</dd>
       <dt>Next due</dt><dd>{schedule}</dd>
+      <dt>Latest check succeeded</dt><dd>{succeeded} of {len(sources)} sources</dd>
+      <dt>Current listings</dt><dd>{counts["listings"]}</dd>
+      <dt>Missing publication dates</dt><dd>{counts["missing_dates"]}</dd>
+      <dt>Listings found on multiple sources</dt><dd>{counts["multiple_sources"]}</dd>
     </dl>
     <p class="meta">Sources with failed attempts keep their last successful snapshot.</p>
     {f'<p class="error" role="status">{escape(error)}</p>' if error else ''}
@@ -553,7 +558,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
             with product.store() as store:
                 jobs = ([] if path == "/sources" else
                         store.saved_jobs() if path == "/saved" else store.jobs())
-                dashboard = product.source_dashboard(store.sources()) if path in {"/", "/sources"} else None
+                dashboard = (*product.source_dashboard(store.sources()), store.current_catalog_counts()
+                             ) if path in {"/", "/sources"} else None
             resume = product.read_resume() if path != "/sources" else ""
             page = workspace_page(path, jobs, resume, parameters, dashboard)
         except ValueError:

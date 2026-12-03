@@ -141,7 +141,8 @@ class WorkspaceTests(unittest.TestCase):
     def test_dashboard_reports_outage_and_persisted_schedule(self):
         html = self.page("/sources")
         for value in ("Every 48 hours", "Last refresh", "Next due", "Source outage", "&lt;offline&gt;",
-                      "Awaiting first refresh", "Latest successful yield", "Snapshot freshness"):
+                      "Awaiting first refresh", "Latest successful yield", "Snapshot freshness",
+                      "Missing publication dates", "Listings found on multiple sources"):
             self.assertIn(value, html)
         last, due = re.findall(r'<time datetime="([^"]+)"', html)[:2]
         self.assertEqual(datetime.fromisoformat(due) - datetime.fromisoformat(last), timedelta(hours=48))
@@ -178,7 +179,7 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             page.keyboard.press("Enter")
             expect(cards).to_have_count(PAGE_SIZE + 4)
             expect(cards.nth(PAGE_SIZE).get_by_role("heading")).to_be_focused()
-            expect(page.get_by_label("Eligibility", exact=True)).to_have_value("india")
+            expect(page.get_by_role("combobox", name="Eligibility", exact=True)).to_have_value("india")
             expect(page.get_by_role("status")).to_have_text("4 more listings loaded.")
             cards.last.get_by_role("button", name="Save listing").click()
             page.get_by_role("link", name="Saved", exact=True).click()

@@ -93,7 +93,7 @@ The bundled employment filter keeps internships, apprenticeships, part-time role
 The default geography filter keeps `worldwide`, `india`, `bengaluru-hybrid`, and `uncertain` listings.
 A bare remote label yields `uncertain` when there is no further geographic evidence.
 Add `restricted` to `filters.eligibility` to include listings with location constraints outside the target geography.
-The bundled configuration includes 65 separate employer boards and public job networks.
+The bundled configuration includes 77 separate employer boards and public job networks.
 `source_concurrency` controls how many sources are fetched in parallel.
 The source health view reports failures per source and keeps the previous successful snapshot when a source fails.
 
