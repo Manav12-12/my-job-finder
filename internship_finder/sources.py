@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Iterable, Mapping
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
@@ -23,11 +24,19 @@ PUBLIC_FEEDS = {
     "himalayas": "https://himalayas.app/jobs/api/search",
     "weworkremotely": "https://weworkremotely.com/remote-jobs.rss",
 }
-ELIGIBILITIES = {"worldwide", "india", "restricted", "uncertain", "bengaluru-hybrid"}
+DEFAULT_ELIGIBILITIES = {"worldwide", "india", "uncertain", "bengaluru-hybrid"}
+PUBLICATION_FIELDS = {
+    "greenhouse": "first_published",
+    "ashby": "publishedAt",
+    "remotive": "publication_date",
+    "jobicy": "pubDate",
+    "weworkremotely": "pubDate",
+    "json": "published_at",
+}
 ROLE_PATTERNS = {
     "cybersecurity": r"\b(?:cyber[\s-]*security|(?:application|cloud|information|product|offensive) security|"
-                     r"security (?:engineer\w*|analyst|research\w*|intern\w*)|appsec|infosec|"
-                     r"penetration test\w*|threat (?:intelligence|research|detection)|incident response|"
+                     r"security (?:engineer\w*|analyst|consultant|research\w*|intern\w*|apprentice\w*)|appsec|infosec|"
+                     r"penetration test\w*|threat (?:intelligence|research\w*|detection|advisor)|incident response|"
                      r"soc (?:analyst|intern))\b",
     "machine-learning": r"\b(?:ai|ml|artificial intelligence|machine learning|deep learning|"
                         r"applied scientist|computer vision|nlp|natural language processing|"
@@ -35,6 +44,7 @@ ROLE_PATTERNS = {
                         r"model (?:evaluation|training)|reinforcement learning|robotics research)\b",
 }
 EMPLOYMENT_PATTERNS = {
+    "apprenticeship": r"\bapprentice(?:ship)?s?\b",
     "internship": r"\b(?:intern(?:ship)?s?|co[\s-]?op)\b",
     "part-time": r"\bpart[\s-]?time\b",
     "contract": r"\b(?:contract(?:or)?|freelance|fractional|temporary)\b",
@@ -61,6 +71,7 @@ RESTRICTION = (
 )
 INDIA_EXCLUSION = r"\b(?:except|excluding|outside|not (?:available |eligible )?(?:in|from))\s+india\b"
 LOCATION_PLACEHOLDER = r"(?:anywhere|global|unspecified|unknown|n/?a|tbd)?"
+AMBIGUOUS_REMOTE_REGION = r"(?:asia|south asia|apac|asia pacific)(?: only)?"
 
 
 class _DescriptionParser(HTMLParser):
@@ -231,6 +242,30 @@ def _address(value):
     return ", ".join(filter(None, (_text(address.get(field)) for field in fields)))
 
 
+def _published_at(row, provider):
+    if provider == "rss":
+        value = row.get("pubDate") or row.get("published")
+    else:
+        value = row.get(PUBLICATION_FIELDS.get(provider))
+    value = _text(value)
+    if not value:
+        return None
+    try:
+        if provider in {"rss", "weworkremotely"} and row.get("pubDate"):
+            published = parsedate_to_datetime(value)
+        else:
+            if not re.match(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}", value):
+                return None
+            published = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if published.tzinfo is not None:
+            return published.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+        if provider == "remotive":
+            return published.isoformat()
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
 def _provider_fields(row, provider):
     """Map provider fields to import fields before applying shared normalization."""
     if provider == "greenhouse":
@@ -285,14 +320,16 @@ def _provider_fields(row, provider):
         india = any(place.upper() in {"IN", "IND"} or re.search(INDIA, place, re.I) for place in locations)
         if (locations and not india) or (offsets and 5.5 not in offsets):
             eligibility = "restricted"
-        elif india or (offsets and not {-11, 0, 5.5, 14}.issubset(offsets)):
+        elif india:
             eligibility = "india"
-        else:
+        elif row.get("locationRestrictions") == [] and row.get("timezoneRestrictions") == []:
             eligibility = "worldwide"
+        else:
+            eligibility = "uncertain"
         return {
             "title": row.get("title"), "url": row.get("guid"), "company": row.get("companyName"),
             "description": row.get("description") or row.get("excerpt"),
-            "location": "India eligible" if eligibility == "india" else "Remote - Worldwide",
+            "location": "; ".join(locations) or "Remote",
             "employment": row.get("employmentType"), "workplace": "remote", "eligibility": eligibility,
         }
     if provider == "weworkremotely":
@@ -324,7 +361,7 @@ def _eligibility(location, workplace, title, description, explicit, country):
             return "bengaluru-hybrid"
         return "restricted" if location else "uncertain"
     if re.search(PHYSICAL, labels):
-        return "restricted"
+        return "india-onsite" if re.search(INDIA, location) else "restricted"
     remote = re.search(r"\b(?:remote|virtual|distributed)\b", labels) or re.search(
         r"\b(?:work (?:fully )?remotely|(?:fully remote|remote-first) (?:role|position|team)|"
         r"(?:remote work|remote role|remote position) (?:from|in|within))\b", description,
@@ -333,12 +370,16 @@ def _eligibility(location, workplace, title, description, explicit, country):
         re.search(INDIA, location) or any(re.search(INDIA, limit) for limit in limits)
     )):
         return "india"
+    if not remote and re.search(INDIA, location):
+        return "india-onsite"
 
     region = re.sub(MODE, "", location)
     region = re.sub(r"[\W_]+", " ", region).strip()
     worldwide_label = re.fullmatch(
         r"(?:world\s?wide|anywhere in the world)(?: anywhere)?", region
     )
+    if remote and re.fullmatch(AMBIGUOUS_REMOTE_REGION, region):
+        return "uncertain"
     if region and not worldwide_label and not re.fullmatch(LOCATION_PLACEHOLDER, region):
         return "restricted"
     if worldwide_label or explicit == "worldwide" or re.search(WORLD, description):
@@ -361,7 +402,7 @@ def _normalize(row, source, provider):
         return None
     description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
     role_evidence = title
-    if re.search(r"\b(?:research|engineering|technical) intern(?:ship)?\b", title, re.I):
+    if re.search(r"\b(?:research|engineering|technical) (?:intern(?:ship)?|apprentice(?:ship)?)\b", title, re.I):
         role_evidence = f"{title} {description}"
     category = next(
         (name for name, pattern in ROLE_PATTERNS.items() if re.search(pattern, role_evidence, re.I)),
@@ -390,6 +431,7 @@ def _normalize(row, source, provider):
         "eligibility": eligibility,
         "employment": employment,
         "category": category,
+        "published_at": _published_at(row, provider),
     }
     if provider == "himalayas":
         expires = row.get("expiryDate")
@@ -408,7 +450,7 @@ def _normalize(row, source, provider):
     return job
 
 
-def fetch(config: Mapping) -> Iterable[dict[str, str | int | float]]:
+def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
     """Yield normalized postings using the configuration documented in README.md."""
     http = config.get("http", {})
     timeout = _bounded_int(http, "timeout_seconds", 10, 60)
@@ -416,8 +458,10 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float]]:
     page_size = _bounded_int(http, "page_size", 100, 100)
     max_pages = _bounded_int(http, "max_pages", 20, 100)
     filters = config.get("filters", {})
-    eligibility = set(filters.get("eligibility", ELIGIBILITIES - {"restricted"}))
-    employment = set(filters.get("employment", {"internship", "part-time", "contract", "unspecified"}))
+    eligibility = set(filters.get("eligibility", DEFAULT_ELIGIBILITIES))
+    employment = set(filters.get(
+        "employment", {"internship", "apprenticeship", "part-time", "contract", "unspecified"},
+    ))
     categories = set(filters.get("categories", ROLE_PATTERNS))
     for source in config.get("sources", []):
         if source.get("enabled") is False:

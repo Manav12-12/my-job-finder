@@ -12,6 +12,7 @@
     ],
     "employment": [
       "internship",
+      "apprenticeship",
       "part-time",
       "contract"
     ],
@@ -19,7 +20,8 @@
       "worldwide",
       "india",
       "uncertain",
-      "bengaluru-hybrid"
+      "bengaluru-hybrid",
+      "india-onsite"
     ]
   },
   "sources": [
@@ -87,7 +89,19 @@
     {"type": "greenhouse", "board": "fivetran", "company": "fivetran"},
     {"type": "greenhouse", "board": "tigera", "company": "tigera"},
     {"type": "himalayas", "company": "Himalayas"},
-    {"type": "weworkremotely", "company": "We Work Remotely"}
+    {"type": "weworkremotely", "company": "We Work Remotely"},
+    {"type": "greenhouse", "board": "cloudsek", "company": "CloudSEK"},
+    {"type": "greenhouse", "board": "enterpret", "company": "Enterpret"},
+    {"type": "greenhouse", "board": "instawork", "company": "Instawork"},
+    {"type": "greenhouse", "board": "gleanwork", "company": "Glean"},
+    {"type": "greenhouse", "board": "zscaler", "company": "Zscaler"},
+    {"type": "greenhouse", "board": "sumologic", "company": "Sumo Logic"},
+    {"type": "greenhouse", "board": "deepintent", "company": "DeepIntent"},
+    {"type": "greenhouse", "board": "celonis", "company": "Celonis"},
+    {"type": "ashby", "board": "Meraki-Labs", "company": "Meraki Labs"},
+    {"type": "ashby", "board": "sarvam", "company": "Sarvam"},
+    {"type": "ashby", "board": "altimate", "company": "Altimate.ai"},
+    {"type": "ashby", "board": "ema", "company": "Ema"}
   ],
   "source_concurrency": 8
 }

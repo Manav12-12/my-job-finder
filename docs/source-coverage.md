@@ -1,0 +1,53 @@
+# Source coverage
+
+The December 3, 2026 review added 12 distinct employer boards to the 65 existing sources.
+The registry favors employers with India openings or early-career AI and security hiring.
+Each addition uses the employer's board on a documented public API.
+The web evidence below includes both current board views and indexed examples, which can outlive the postings.
+[Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html) · [Ashby public Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api)
+
+## Live probes
+
+The full CLI refresh recorded 77 source-health entries, all with DNS errors in this workspace.
+The independent web probes reached the Arbeitnow feed and Glean's Greenhouse listing endpoint without the content parameter.
+The configured feeds with descriptions could not be verified through either route, so normalized live yields are unmeasured.
+
+| Candidate | Official board evidence | API probe and decision |
+| --- | --- | --- |
+| CloudSEK | Bengaluru security consulting and threat advisory internships. [Board](https://job-boards.greenhouse.io/cloudsek) | Feed unverified. Enabled for India cybersecurity internships. |
+| Enterpret | Bengaluru machine learning internship with explicit on-site work. [Posting](https://job-boards.greenhouse.io/enterpret/jobs/7723230003) | Feed unverified. Enabled for India ML internships. |
+| Instawork | Bengaluru robotics and AI hardware internship. [Board](https://job-boards.greenhouse.io/instawork) | Feed unverified. Enabled for India AI and robotics internships. |
+| Glean | Bengaluru hiring, including ML engineering and an apprenticeship program signal from an accounting opening. [Board](https://job-boards.greenhouse.io/gleanwork) | JSON list responded without descriptions. Enabled for India AI hiring. |
+| Zscaler | An India-remote security platform engineering posting. [Posting](https://job-boards.greenhouse.io/zscaler/jobs/5267231007) | Feed unverified. Enabled for India security hiring. The example is a staff role. |
+| Sumo Logic | Bengaluru hiring and an indexed India-remote technical pipeline. [Board](https://job-boards.greenhouse.io/sumologic) · [Indexed example](https://job-boards.greenhouse.io/sumologic/jobs/7659824) | Feed unverified. Enabled for security and observability hiring. Early-career matches are unverified. |
+| DeepIntent | Pune AI and ML engineering. [Board](https://job-boards.greenhouse.io/deepintent) | Feed unverified. Enabled for India AI hiring. Early-career matches are unverified. |
+| Celonis | AI solutions and value engineering internship. [Posting](https://job-boards.greenhouse.io/celonis/jobs/8213877003) | Feed unverified. Enabled for early-career enterprise AI hiring. India eligibility for the example is unverified. |
+| Meraki Labs | Bangalore AI engineering internship. [Posting](https://jobs.ashbyhq.com/Meraki-Labs/93ff65d2-f0cd-4fd1-b76f-b2e350f2d6c8) | Feed unverified. Enabled for India AI internships. |
+| Sarvam | Bengaluru ML and speech data pipeline internship in an indexed posting. [Posting](https://jobs.ashbyhq.com/sarvam/5588ec03-74d6-4b45-aa66-bace8ce1d38b) | Feed unverified. Enabled for India speech and ML hiring. |
+| Altimate.ai | Bengaluru research internship in agentic data engineering in an indexed posting. [Posting](https://jobs.ashbyhq.com/altimate/4e3079fc-2ec6-4b5a-811d-579d22cf576d) | Feed unverified. Enabled for India AI research internships. |
+| Ema | Indexed AI/Data Resident listing describes a remote internship. [Posting](https://jobs.ashbyhq.com/ema/e0511c0c-998f-4079-b62c-d2f164bf2c86) | Feed unverified. Enabled for early-career agentic AI hiring. The example's India eligibility and structured employment type are unverified. |
+| Arbeitnow | The public JSON feed responded and showed Germany-oriented postings and employer attribution. [API announcement](https://www.arbeitnow.com/blog/job-board-api) · [Feed](https://www.arbeitnow.com/api/job-board-api) | Excluded from the registry. The publisher describes European coverage, and the sampled feed offered weaker India and early-career evidence than the employer boards. |
+| Harness, Observe.AI, SentinelOne, DeepMind | Harness and Observe.AI URLs led to their career sites. SentinelOne and DeepMind board probes were inconclusive. [Harness](https://www.harness.io/company/jobs) · [Observe.AI](https://www.observe.ai/careers) | Excluded from the registry pending stronger evidence for the specific board feeds. |
+
+## Normalization and refresh
+
+- Each listing has a nullable `published_at` field.
+  It uses ISO 8601, with offsets converted to UTC when available.
+  Greenhouse contributes `first_published` when present in the list response, Ashby contributes its last publication time, and Jobicy and Remotive contribute their listing publication times.
+  Remotive's documented offset-free timestamp retains its wall-clock time without a timezone.
+  RSS uses `pubDate`, Atom uses `published`, and authorized JSON can supply an offset-aware `published_at`.
+  Update timestamps, including Greenhouse `updated_at` and Himalayas `pubDate`, leave publication unknown.
+  Lever's public API documentation does not specify a publication field.
+  [Greenhouse](https://docs.greenhouse.io/job-board.html) · [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Lever](https://github.com/lever/postings-api) · [Jobicy](https://github.com/Jobicy/remote-jobs-api) · [Remotive](https://github.com/remotive-com/remote-jobs-api) · [Himalayas](https://himalayas.app/api)
+- `apprenticeship` and `internship` are separate employment values.
+  The bundled registry also accepts `india-onsite` for India location evidence without a remote signal, including postings that leave the workplace mode unstated.
+  Bengaluru hybrid and explicit India-eligible remote roles retain their own values.
+  Bare remote and broad, ambiguous regional labels such as APAC remain `uncertain`.
+- The new boards reuse the existing bounded HTTP reads and one request per board per scheduled refresh.
+  The app schedules refreshes every 48 hours, and source errors are recorded without an automatic retry.
+  Employer names and returned listing links are preserved, and the catalog tracks source provenance alongside them.
+  Keep Jobicy automated sync passes at least an hour apart and follow Remotive's polling guidance when forcing repeated refreshes.
+  [Jobicy fair-use guidance](https://github.com/Jobicy/remote-jobs-api) · [Remotive API guidance](https://github.com/remotive-com/remote-jobs-api)
+
+Run `python -m internship_finder --config sources.json refresh` from a network-enabled environment to check live feed status in **Source health**.
+Run `python -m unittest discover -s tests -v` for deterministic normalization and registry-health fixtures.

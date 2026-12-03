@@ -1,10 +1,13 @@
 import json
+import tempfile
 import unittest
 from io import BytesIO
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from internship_finder.sources import fetch
+from internship_finder.web import Product, source_name
 
 
 URL = "https://example.org/jobs/1"
@@ -35,6 +38,7 @@ class SourcesTest(unittest.TestCase):
             "url": URL, "title": TITLE, "company": "Example",
             "description": "Build models.\nRequired: Python", "location": "Remote - Worldwide",
             "eligibility": "worldwide", "employment": "internship", "category": "machine-learning",
+            "published_at": None,
         }])
         self.assertTrue(calls[0].args[0].full_url.endswith("/example/jobs?content=true"))
         self.assertGreater(calls[0].kwargs["timeout"], 0)
@@ -76,9 +80,11 @@ class SourcesTest(unittest.TestCase):
         rss = f"""<rss version="2.0"><channel><item>
             <title>Security Engineer (Part-time)</title><link>{URL}</link>
             <description><![CDATA[<p>Work remotely from India.</p>]]></description>
+            <pubDate>Thu, 02 Jan 2025 05:30:00 +0530</pubDate>
             <location>Remote</location></item></channel></rss>"""
         jobs, _ = self.fetch_rows("rss", [rss], url=URL, authorized=True)
         self.assertEqual([job["eligibility"] for job in jobs], ["india"])
+        self.assertEqual(jobs[0]["published_at"], "2025-01-02T00:00:00Z")
         jobs, calls = self.fetch_rows("rss", [], url=URL)
         self.assertEqual((jobs, calls), ([], []))
 
@@ -87,6 +93,7 @@ class SourcesTest(unittest.TestCase):
         rows = [
             {**base, "location": "Remote - Worldwide", "description": "Applicants must be based in the UK."},
             {**base, "description": "Work with our global team."},
+            {**base, "location": "Remote - APAC"},
             {**base, "title": "Marketing Intern", "description": "Use AI tools."},
             {**base, "title": "AI Engineer", "employment": "full-time"},
             {**base, "location": "Remote - Canada"},
@@ -95,12 +102,12 @@ class SourcesTest(unittest.TestCase):
             {**base, "description": "Work from anywhere in the United States."},
         ]
         jobs, _ = self.fetch_rows("json", [rows], url=URL, authorized=True)
-        self.assertEqual([job["eligibility"] for job in jobs], ["uncertain"])
+        self.assertEqual([job["eligibility"] for job in jobs], ["uncertain", "uncertain"])
         jobs, _ = self.fetch_rows(
             "json", [{"jobs": rows}], url=URL, authorized=True,
             filters={"eligibility": ["restricted"]},
         )
-        self.assertEqual([job["eligibility"] for job in jobs], ["restricted"] * 5)
+        self.assertEqual([job["eligibility"] for job in jobs], ["restricted"] * 4)
 
     def test_indian_office_location_does_not_imply_remote(self):
         posting = {"title": TITLE, "absolute_url": URL, "content": "Work at our office."}
@@ -116,14 +123,17 @@ class SourcesTest(unittest.TestCase):
             "title": TITLE, "url": url, "company_name": "Example Labs",
             "candidate_required_location": "Worldwide", "job_type": "part_time",
             "description": "<p>Build models.</p>",
+            "publication_date": "2025-01-02T00:00:00",
         }]}])
         self.assertEqual([(job["url"], job["company"], job["eligibility"]) for job in jobs],
                          [(url, "Example Labs", "worldwide")])
+        self.assertEqual(jobs[0]["published_at"], "2025-01-02T00:00:00")
 
     def test_jobicy_distinguishes_explicit_worldwide_and_unknown(self):
         posting = {
             "jobTitle": "Cybersecurity Engineer", "url": "https://jobicy.com/jobs/123",
             "companyName": "Example Labs", "jobType": ["Part-Time"],
+            "pubDate": "2025-01-02T05:30:00+05:30",
         }
         jobs, _ = self.fetch_rows("jobicy", [{"jobs": [
             {**posting, "jobGeo": "Anywhere"},
@@ -132,6 +142,7 @@ class SourcesTest(unittest.TestCase):
         ]}])
         self.assertEqual([(job["employment"], job["eligibility"]) for job in jobs],
                          [("part-time", "worldwide"), ("part-time", "uncertain")])
+        self.assertEqual(jobs[0]["published_at"], "2025-01-02T00:00:00Z")
 
     def test_himalayas_queries_and_preserves_application_url(self):
         url = "https://himalayas.app/companies/example/jobs/ml-intern"
@@ -139,14 +150,17 @@ class SourcesTest(unittest.TestCase):
             "title": TITLE, "guid": url, "companyName": "Example",
             "employmentType": "Intern", "expiryDate": 4_000_000_000,
             "applicationLink": url + "?utm_source=api",
+            "pubDate": 1_735_776_000,
         }
         jobs, calls = self.fetch_rows("himalayas", [{"jobs": [
             posting,
+            {**posting, "locationRestrictions": [], "timezoneRestrictions": []},
+            {**posting, "locationRestrictions": ["IN"], "timezoneRestrictions": []},
             {**posting, "timezoneRestrictions": [-5, -4]},
             {**posting, "expiryDate": 1},
         ]}], queries=["machine learning"])
-        self.assertEqual(len(jobs), 1)
-        self.assertEqual(jobs[0]["eligibility"], "worldwide")
+        self.assertEqual([job["eligibility"] for job in jobs], ["uncertain", "worldwide", "india"])
+        self.assertIsNone(jobs[0]["published_at"])
         self.assertEqual(jobs[0]["apply_url"], posting["applicationLink"])
         query = parse_qs(urlsplit(calls[0].args[0].full_url).query)
         self.assertEqual(query["country"], ["IN"])
@@ -160,6 +174,61 @@ class SourcesTest(unittest.TestCase):
         with patch("internship_finder.sources.urlopen", return_value=BytesIO(b"x" * 11)):
             with self.assertRaisesRegex(ValueError, "bytes"):
                 list(fetch(config))
+
+    def test_registry_reports_health_for_every_enabled_source(self):
+        config = Path(__file__).resolve().parents[1] / "sources.json"
+        entries = json.loads(config.read_text())["sources"]
+        names = [source_name(entry) for entry in entries if entry.get("enabled") is not False]
+        self.assertEqual(len(names), len(set(names)))
+        successful_source = "greenhouse:enterpret"
+        successful_url = "https://boards-api.greenhouse.io/v1/boards/enterpret/jobs?content=true"
+        snapshot = json.dumps({"jobs": [{
+            "title": TITLE, "absolute_url": URL, "location": {"name": "Bengaluru"},
+        }]}).encode()
+
+        def read(url, timeout, max_bytes):
+            if url == successful_url:
+                return snapshot
+            raise TimeoutError("Feed timed out")
+
+        with tempfile.TemporaryDirectory() as directory:
+            product = Product(Path(directory), config)
+            with patch("internship_finder.sources._read", side_effect=read):
+                self.assertEqual(product.refresh(force=True), "errors")
+            with product.store() as store:
+                health = store.sources()
+                jobs = store.jobs()
+        self.assertEqual([row["source"] for row in health], sorted(names))
+        self.assertTrue(all(row["last_attempt"] for row in health))
+        self.assertEqual([row["source"] for row in health if row["status"] == "ok"], [successful_source])
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["sources"], [successful_source])
+        self.assertEqual(jobs[0]["eligibility"], "india-onsite")
+        self.assertIsNone(jobs[0]["published_at"])
+
+    def test_greenhouse_early_career_classes_and_publication_date(self):
+        common = {"absolute_url": URL, "location": {"name": "Remote"},
+                  "updated_at": "2025-01-03T00:00:00Z"}
+        jobs, _ = self.fetch_rows("greenhouse", [{"jobs": [
+            {**common, "title": "Security Consultant Apprentice",
+             "first_published": "2025-01-02T05:30:00+05:30"},
+            {**common, "title": TITLE},
+            {**common, "title": TITLE, "first_published": "invalid"},
+        ]}])
+        self.assertEqual([(j["employment"], j["published_at"], j["eligibility"]) for j in jobs], [
+            ("apprenticeship", "2025-01-02T00:00:00Z", "uncertain"),
+            ("internship", None, "uncertain"),
+            ("internship", None, "uncertain"),
+        ])
+
+    def test_ashby_publication_and_india_office_opt_in(self):
+        jobs, _ = self.fetch_rows("ashby", [{"jobs": [{
+            "title": "AI Engineer", "jobUrl": URL, "location": "Bengaluru",
+            "employmentType": "Apprenticeship", "workplaceType": "OnSite",
+            "publishedAt": "2025-01-02T00:00:00.123Z",
+        }]}], filters={"eligibility": ["india-onsite"]})
+        self.assertEqual([(j["employment"], j["published_at"], j["eligibility"]) for j in jobs],
+                         [("apprenticeship", "2025-01-02T00:00:00.123000Z", "india-onsite")])
 
 
 if __name__ == "__main__":
