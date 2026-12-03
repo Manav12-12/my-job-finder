@@ -240,13 +240,21 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         return
 
     if provider == "unstop":
+        pages = _bounded_int(source, "max_pages", min(3, max_pages), max_pages)
         for term in ("machine learning", "artificial intelligence", "cybersecurity", "data science", "deep learning"):
-            query = urlencode({"opportunity": "internships", "per_page": 50, "searchTerm": term})
-            payload = json.loads(_read(f"{url}?{query}", timeout, max_bytes))
-            rows = _object(_object(payload).get("data")).get("data")
-            if not isinstance(rows, list):
-                raise ValueError("Expected a list of Unstop postings")
-            yield from rows
+            for page in range(1, pages + 1):
+                query = urlencode({
+                    "opportunity": "internships", "per_page": 50, "searchTerm": term, "page": page,
+                })
+                payload = json.loads(_read(f"{url}?{query}", timeout, max_bytes))
+                results = _object(_object(payload).get("data"))
+                rows = results.get("data")
+                if not isinstance(rows, list):
+                    raise ValueError("Expected a list of Unstop postings")
+                yield from rows
+                last_page = results.get("last_page")
+                if not rows or type(last_page) is not int or page >= last_page:
+                    break
         return
 
     if provider == "himalayas":
@@ -271,7 +279,8 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
                 if not isinstance(rows, list):
                     raise ValueError("Expected a list of Himalayas postings")
                 yield from rows
-                if not rows:
+                offset, total = payload.get("offset"), payload.get("totalCount")
+                if not rows or (type(offset) is int and type(total) is int and offset + len(rows) >= total):
                     break
         return
 
@@ -372,20 +381,20 @@ def _provider_fields(row, provider):
     if provider == "unstop":
         detail = _object(row.get("jobDetail"))
         mode = _text(detail.get("type")).casefold()
-        workplace = {"wfh": "Remote", "hybrid": "Hybrid"}.get(mode, "Onsite")
+        workplace = {"wfh": "Remote", "hybrid": "Hybrid", "office": "Onsite"}.get(mode, "")
         cities = detail.get("locations") or row.get("locations")
         if isinstance(cities, str):
             cities = [cities]
-        places = [] if mode == "wfh" else list(filter(None, map(_location, _array(cities))))
-        if not any(re.search(r"\bIndia$", place, re.I) for place in places):
-            places.append("India")
+        places = list(filter(None, map(_location, _array(cities))))
+        location = ", ".join(places)
         url = _text(row.get("seo_url"))
         public_url = _text(row.get("public_url"))
         if not _http_url(url) and public_url:
             url = "https://unstop.com/" + public_url.lstrip("/")
         return {
             "company": _object(row.get("organisation")).get("name"), "title": row.get("title"),
-            "url": url, "location": f"{workplace} - {', '.join(places)}", "employment": "internship",
+            "url": url, "location": " - ".join(filter(None, (workplace, location))),
+            "workplace": workplace, "employment": "internship",
         }
     if provider == "internscan":
         return {**row, "employment": "internship", "locations": _array(row.get("locations"))}
@@ -579,6 +588,24 @@ def _normalize(row, source, provider):
         "category": category,
         "published_at": _published_at(row, provider),
     }
+    if provider == "unstop":
+        if not fields["workplace"]:
+            return None
+        registration = _object(row.get("regnRequirements"))
+        status = _text(registration.get("reg_status")).casefold()
+        if status and status != "started":
+            return None
+        deadline = _text(registration.get("end_regn_dt") or row.get("end_date"))
+        try:
+            date = datetime.fromisoformat(deadline)
+            if date.tzinfo is None:
+                return None
+            expires = date.timestamp()
+        except (ValueError, OverflowError, OSError):
+            return None
+        if expires <= time():
+            return None
+        job["expires_at"] = expires
     if provider == "himalayas":
         expires = row.get("expiryDate")
         apply_url = _text(row.get("applicationLink"))

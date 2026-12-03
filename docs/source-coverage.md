@@ -6,8 +6,10 @@ The bundled registry enables 83 sources, with separate entries for the India and
 The default filters apply to these feeds and keep AI, machine learning, and cybersecurity roles with worldwide, India, Bengaluru hybrid, or uncertain eligibility.
 
 - **Unstop public API** queries `https://unstop.com/api/public/opportunity/search-result` for internships.
-  It requests up to 50 results each for machine learning, artificial intelligence, cybersecurity, data science, and deep learning, and deduplicates matching listings by URL across searches.
-  Work-from-home listings are treated as India remote, and hybrid and onsite listings retain city information when supplied.
+  It requests up to 50 results per page for machine learning, artificial intelligence, cybersecurity, data science, and deep learning, and deduplicates matching listings by URL across searches.
+  Each term defaults to three pages, capped by `http.max_pages`, and the Unstop source can override this using `max_pages`.
+  Work-from-home listings retain the supplied geographic restrictions and appear as uncertain when no location is supplied.
+  The feed requires a future registration deadline and excludes listings marked as closed or awaiting registration.
 - **SimplifyJobs Summer2027** and **vanshb03 Summer2026** each read `.github/scripts/listings.json` from the repository's `dev` branch.
   Both adapters keep rows with `active` set to `true` and skip rows with `is_visible` set to `false`.
   They preserve the employer, application URL, and locations from each listing and use valid `date_posted` Unix timestamps as publication dates.
@@ -17,7 +19,7 @@ The default filters apply to these feeds and keep AI, machine learning, and cybe
 - **Himalayas** sets `country=IN` for all searches.
   With `internship_search` enabled, it requests recent internships without a keyword and runs internship-only searches for machine learning, AI, cybersecurity, security, and research.
   These run alongside the broader keyword searches for internships, part-time, contract, and temporary roles.
-  Each search stops at an empty page or the configured `http.max_pages` limit, and the adapter deduplicates matching listings by URL across queries.
+  Each search stops when the API reports the final page, returns an empty page, or reaches the configured `http.max_pages` limit, and the adapter deduplicates matching listings by URL across queries.
 
 ## Employer board review
 

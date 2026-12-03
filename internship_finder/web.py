@@ -403,7 +403,14 @@ def listing_state(job, now):
 
 def catalog_section(jobs, resume, path, query, now):
     if path != "/saved":
-        jobs = [job for job in jobs if job.get("expires_at") is None or job["expires_at"] > now]
+        jobs = [
+            job for job in jobs
+            if (job.get("expires_at") is None or job["expires_at"] > now)
+            and not (
+                (job["stale"] or job.get("expires_at") is None)
+                and all(source.startswith("unstop:") for source in job["sources"])
+            )
+        ]
     if path == "/internships":
         jobs = [job for job in jobs if job.get("employment") in INTERNSHIP_TYPES]
     elif path == "/jobs":

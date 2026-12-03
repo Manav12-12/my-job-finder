@@ -94,6 +94,20 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return html
 
+    def test_legacy_unstop_listing_hidden_from_catalog_but_bookmark_retained(self):
+        url = JOB + "unstop-legacy"
+        with self.product.store() as store:
+            store.refresh("unstop:Unstop", [{
+                "url": url, "title": "Legacy Unstop listing", "employment": "internship",
+            }])
+            store.set_saved(url, True)
+            store.set_applied(url, True)
+        self.assertNotIn("Legacy Unstop listing", self.page("/internships"))
+        self.assertIn("Legacy Unstop listing", self.page("/saved"))
+        with self.product.store() as store:
+            (saved,) = [job for job in store.saved_jobs() if job["url"] == url]
+            self.assertTrue(saved["applied"])
+
     def test_routes_and_expired_saved_listing(self):
         html = self.page("/internships?employment=internship")
         self.assertIn('href="/internships" aria-current="page"', html)

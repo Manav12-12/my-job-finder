@@ -182,15 +182,16 @@ class SourcesTest(unittest.TestCase):
             "employmentType": "Intern", "expiryDate": 4_000_000_000,
             "locationRestrictions": [], "timezoneRestrictions": [],
         }
-        page = {"jobs": [posting]}
+        page = {"jobs": [posting], "offset": 0, "totalCount": 1}
         empty = {"jobs": []}
         jobs, calls = self.fetch_rows(
-            "himalayas", [page, empty, page, empty, *([empty] * 5)],
+            "himalayas", [page, page, *([empty] * 5)],
             queries=["machine learning"], internship_search=True,
         )
         self.assertEqual([job["url"] for job in jobs], [URL])
         queries = [parse_qs(urlsplit(call.args[0].full_url).query) for call in calls]
-        recent, *targeted, keyword = [query for query in queries if query["page"] == ["1"]]
+        self.assertTrue(all(query["page"] == ["1"] for query in queries))
+        recent, *targeted, keyword = queries
         self.assertEqual(recent["employment_type"], ["Intern"])
         self.assertEqual(recent["sort"], ["recent"])
         self.assertNotIn("q", recent)
@@ -201,14 +202,23 @@ class SourcesTest(unittest.TestCase):
         self.assertIn("Contractor", keyword["employment_type"][0])
 
     def test_unstop_searches_and_normalizes_work_arrangements(self):
-        posting = {"title": TITLE, "organisation": {"name": "Example Labs"}}
+        posting = {"title": TITLE, "organisation": {"name": "Example Labs"},
+                   "end_date": "2099-01-01T00:00:00+05:30"}
         rows = [
-            {**posting, "seo_url": URL, "jobDetail": {"type": "wfh"}},
+            {**posting, "seo_url": URL, "jobDetail": {"type": "wfh", "locations": ["India"]}},
             {**posting, "title": "Cybersecurity Apprentice", "public_url": "/internships/hybrid",
              "jobDetail": {"type": "hybrid", "locations": ["Bengaluru", {"name": "Mysuru"}]}},
             {**posting, "title": "Hybrid Machine Learning Intern", "public_url": "internships/onsite",
              "jobDetail": {"type": "office", "locations": ["Bengaluru"]}},
         ]
+        rows.extend([
+            {**posting, "seo_url": URL + "uncertain", "jobDetail": {"type": "wfh"}},
+            {**posting, "seo_url": URL + "us", "jobDetail": {"type": "wfh", "locations": ["United States"]}},
+            {**rows[0], "seo_url": URL + "ended",
+             "regnRequirements": {"reg_status": "FINISHED"}},
+            {**rows[0], "seo_url": URL + "expired",
+             "regnRequirements": {"end_regn_dt": "2000-01-01T00:00:00+05:30"}},
+        ])
         payload = {"data": {"data": rows}}
         jobs, calls = self.fetch_rows("unstop", [payload] * 5)
         self.assertEqual(
@@ -216,8 +226,10 @@ class SourcesTest(unittest.TestCase):
              for job in jobs],
             [("Example Labs", URL, "Remote - India", "india", "internship"),
              ("Example Labs", "https://unstop.com/internships/hybrid",
-              "Hybrid - Bengaluru, Mysuru, India", "bengaluru-hybrid", "apprenticeship")],
+              "Hybrid - Bengaluru, Mysuru", "bengaluru-hybrid", "apprenticeship"),
+             ("Example Labs", URL + "uncertain", "Remote", "uncertain", "internship")],
         )
+        self.assertTrue(all(job["expires_at"] > 4_000_000_000 for job in jobs))
         queries = [parse_qs(urlsplit(call.args[0].full_url).query) for call in calls]
         self.assertEqual([query["searchTerm"][0] for query in queries],
                          ["machine learning", "artificial intelligence", "cybersecurity",
@@ -225,7 +237,14 @@ class SourcesTest(unittest.TestCase):
         self.assertTrue(all(query["opportunity"] == ["internships"] and query["per_page"] == ["50"]
                             for query in queries))
         onsite, _ = self.fetch_rows("unstop", [payload] * 5, filters={"eligibility": ["india-onsite"]})
-        self.assertEqual([job["location"] for job in onsite], ["Onsite - Bengaluru, India"])
+        self.assertEqual([job["location"] for job in onsite], ["Onsite - Bengaluru"])
+
+    def test_unstop_paginates_to_configured_limit(self):
+        first = {"data": {"data": [{"id": 1}], "last_page": 50}}
+        second = {"data": {"data": [{"id": 2}], "last_page": 50}}
+        _, calls = self.fetch_rows("unstop", [first, second] * 5, max_pages=2)
+        self.assertEqual([parse_qs(urlsplit(call.args[0].full_url).query)["page"]
+                          for call in calls], [["1"], ["2"]] * 5)
 
     def test_github_feeds_keep_active_visible_rows_and_parse_epoch(self):
         posting = {
