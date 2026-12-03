@@ -94,9 +94,10 @@ The bundled employment filter keeps internships, apprenticeships, part-time role
 The default geography filter keeps `worldwide`, `india`, `bengaluru-hybrid`, and `uncertain` listings.
 A bare remote label yields `uncertain` when there is no further geographic evidence.
 Add `restricted` to `filters.eligibility` to include listings with location constraints outside the target geography.
-The bundled configuration includes 79 separate employer boards and public job networks.
-Himalayas runs a dedicated India-eligible internship search alongside its role keyword searches.
-The app also checks the [InternScan India API](https://internscan.vercel.app/in/api/active.json) and [ATRISI's structured employer posting](https://atrisi.org/collaborate/ml-ai-intern).
+The bundled `sources.json` enables 83 sources.
+Himalayas runs India-filtered internship searches for recent listings and targeted terms alongside its broader role keyword searches.
+The app also checks the Unstop public internship API, the SimplifyJobs Summer2027 and vanshb03 Summer2026 GitHub feeds, the InternScan India and global feeds, and ATRISI's structured employer posting.
+See [Source coverage](docs/source-coverage.md#bundled-internship-feeds) for query and filtering details.
 An onsite-only result stays out of the default views even if an internship feed includes it.
 `source_concurrency` controls how many sources are fetched in parallel.
 The source health view reports failures per source and keeps the previous successful snapshot when a source fails.

@@ -1,12 +1,33 @@
 # Source coverage
 
+## Bundled internship feeds
+
+The bundled registry enables 83 sources, with separate entries for the India and global InternScan feeds and one entry for all Himalayas queries.
+The default filters apply to these feeds and keep AI, machine learning, and cybersecurity roles with worldwide, India, Bengaluru hybrid, or uncertain eligibility.
+
+- **Unstop public API** queries `https://unstop.com/api/public/opportunity/search-result` for internships.
+  It requests up to 50 results each for machine learning, artificial intelligence, cybersecurity, data science, and deep learning, and deduplicates matching listings by URL across searches.
+  Work-from-home listings are treated as India remote, and hybrid and onsite listings retain city information when supplied.
+- **SimplifyJobs Summer2027** and **vanshb03 Summer2026** each read `.github/scripts/listings.json` from the repository's `dev` branch.
+  Both adapters keep rows with `active` set to `true` and skip rows with `is_visible` set to `false`.
+  They preserve the employer, application URL, and locations from each listing and use valid `date_posted` Unix timestamps as publication dates.
+- **InternScan Global** sets `scope` to `global` and reads `https://internscan.vercel.app/api/active.json`.
+  The separate India source reads `https://internscan.vercel.app/in/api/active.json`.
+  Eligibility still depends on each listing's geographic evidence.
+- **Himalayas** sets `country=IN` for all searches.
+  With `internship_search` enabled, it requests recent internships without a keyword and runs internship-only searches for machine learning, AI, cybersecurity, security, and research.
+  These run alongside the broader keyword searches for internships, part-time, contract, and temporary roles.
+  Each search stops at an empty page or the configured `http.max_pages` limit, and the adapter deduplicates matching listings by URL across queries.
+
+## Employer board review
+
 The December 3, 2026 review added 12 distinct employer boards to the 65 existing sources.
 The registry favors employers with India openings or early-career AI and security hiring.
 Each addition uses the employer's board on a documented public API.
 The web evidence below includes both current board views and indexed examples, which can outlive the postings.
 [Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html) · [Ashby public Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api)
 
-## Live probes
+### Live probes from the employer board review
 
 The full CLI refresh recorded 77 source-health entries, all with DNS errors in this workspace.
 The independent web probes reached the Arbeitnow feed and Glean's Greenhouse listing endpoint without the content parameter.
