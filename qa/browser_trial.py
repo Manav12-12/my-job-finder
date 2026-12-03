@@ -52,7 +52,7 @@ def main():
                     assert ready, "Catalog server did not announce its listening address"
                     address = server.stdout.readline().split()[-1]
                     page.goto(address)
-                    job = page.get_by_role("article")
+                    job = page.locator("#listing-results").get_by_role("article")
                     if restart:
                         expect(job.get_by_role("link", name="Machine Learning Intern II")).to_be_visible()
                         expect(job.get_by_role("button", name="Undo applied")).to_be_visible()

@@ -439,6 +439,9 @@ def _normalize(row, source, provider):
         if type(expires) not in (float, int) or expires <= time() or not _http_url(apply_url):
             return None
         job.update(expires_at=expires, apply_url=apply_url)
+        updated = row.get("pubDate")
+        if type(updated) in (float, int) and 0 < updated <= time():
+            job["source_updated_at"] = datetime.fromtimestamp(updated, timezone.utc).isoformat()
     if provider == "weworkremotely" and row.get("expires_at"):
         try:
             expires = parsedate_to_datetime(row["expires_at"]).timestamp()

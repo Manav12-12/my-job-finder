@@ -38,6 +38,7 @@ Five listings from CloudSEK, Enterpret, and Instawork were onsite-only and retur
   Remotive's documented offset-free timestamp retains its wall-clock time without a timezone.
   RSS uses `pubDate`, Atom uses `published`, and authorized JSON can supply an offset-aware `published_at`.
   Update timestamps, including Greenhouse `updated_at` and Himalayas `pubDate`, leave publication unknown.
+  For Himalayas listings, the app labels the provider's update timestamp separately and uses it before falling back to first seen.
   Lever's public API documentation does not specify a publication field.
   [Greenhouse](https://docs.greenhouse.io/job-board.html) · [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Lever](https://github.com/lever/postings-api) · [Jobicy](https://github.com/Jobicy/remote-jobs-api) · [Remotive](https://github.com/remotive-com/remote-jobs-api) · [Himalayas](https://himalayas.app/api)
 - `apprenticeship` and `internship` are separate employment values.

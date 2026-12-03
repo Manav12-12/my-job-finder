@@ -161,6 +161,7 @@ class SourcesTest(unittest.TestCase):
         ]}], queries=["machine learning"])
         self.assertEqual([job["eligibility"] for job in jobs], ["uncertain", "worldwide", "india"])
         self.assertIsNone(jobs[0]["published_at"])
+        self.assertEqual(jobs[0]["source_updated_at"], "2025-01-02T00:00:00+00:00")
         self.assertEqual(jobs[0]["apply_url"], posting["applicationLink"])
         query = parse_qs(urlsplit(calls[0].args[0].full_url).query)
         self.assertEqual(query["country"], ["IN"])

@@ -222,6 +222,9 @@ def publication(job):
     published = date_value(job.get("published_at"))
     if published is not None:
         return published, "Published"
+    updated = date_value(job.get("source_updated_at"))
+    if updated is not None:
+        return updated, "Publication date unknown · Source updated"
     first_seen = date_value(job.get("first_seen"))
     return first_seen, "Publication date unknown · First seen" if first_seen else "Publication date"
 
