@@ -1,20 +1,87 @@
 {
   "http": {
     "timeout_seconds": 10,
-    "max_bytes": 8388608,
+    "max_bytes": 33554432,
     "page_size": 100,
     "max_pages": 20
   },
   "filters": {
-    "categories": ["machine-learning", "cybersecurity"],
-    "employment": ["internship", "part-time", "contract", "unspecified"],
-    "eligibility": ["worldwide", "india", "uncertain", "bengaluru-hybrid"]
+    "categories": [
+      "machine-learning",
+      "cybersecurity"
+    ],
+    "employment": [
+      "internship",
+      "part-time",
+      "contract",
+      "unspecified"
+    ],
+    "eligibility": [
+      "worldwide",
+      "india",
+      "uncertain",
+      "bengaluru-hybrid"
+    ]
   },
   "sources": [
-    {"type": "greenhouse", "board": "datadog", "company": "Datadog"},
-    {"type": "lever", "board": "palantir", "company": "Palantir"},
-    {"type": "ashby", "board": "Ashby", "company": "Ashby"},
-    {"type": "rss", "url": "https://example.org/jobs.rss", "company": "Example", "authorized": false, "enabled": false},
-    {"type": "json", "url": "https://example.org/jobs.json", "company": "Example", "authorized": false, "enabled": false}
+    {
+      "type": "greenhouse",
+      "board": "datadog",
+      "company": "Datadog"
+    },
+    {
+      "type": "lever",
+      "board": "palantir",
+      "company": "Palantir"
+    },
+    {
+      "type": "ashby",
+      "board": "Ashby",
+      "company": "Ashby"
+    },
+    {
+      "type": "greenhouse",
+      "board": "anthropic",
+      "company": "Anthropic"
+    },
+    {
+      "type": "lever",
+      "board": "shieldai",
+      "company": "Shield AI"
+    },
+    {
+      "type": "ashby",
+      "board": "replit",
+      "company": "Replit"
+    },
+    {
+      "type": "ashby",
+      "board": "openai",
+      "company": "OpenAI"
+    },
+    {
+      "type": "remotive",
+      "company": "Remotive",
+      "name": "Remotive"
+    },
+    {
+      "type": "jobicy",
+      "company": "Jobicy",
+      "name": "Jobicy"
+    },
+    {
+      "type": "rss",
+      "url": "https://example.org/jobs.rss",
+      "company": "Example",
+      "authorized": false,
+      "enabled": false
+    },
+    {
+      "type": "json",
+      "url": "https://example.org/jobs.json",
+      "company": "Example",
+      "authorized": false,
+      "enabled": false
+    }
   ]
 }

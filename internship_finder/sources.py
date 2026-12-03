@@ -15,6 +15,10 @@ ENDPOINTS = {
     "lever": "https://api.lever.co/v0/postings/{board}",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{board}",
 }
+PUBLIC_FEEDS = {
+    "remotive": "https://remotive.com/api/remote-jobs",
+    "jobicy": "https://jobicy.com/api/v2/remote-jobs?count=100",
+}
 ELIGIBILITIES = {"worldwide", "india", "restricted", "uncertain", "bengaluru-hybrid"}
 ROLE_PATTERNS = {
     "cybersecurity": r"\b(?:cyber[\s-]*security|(?:application|cloud|information|product|offensive) security|"
@@ -158,6 +162,8 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         if source.get("authorized") is not True:
             return
         url = _text(source.get("url"))
+    elif provider in PUBLIC_FEEDS:
+        url = PUBLIC_FEEDS[provider]
     else:
         board = _text(source.get("board"))
         if not re.fullmatch(r"[\w-]+", board, re.ASCII):
@@ -233,6 +239,21 @@ def _provider_fields(row, provider):
             "employment": row.get("employmentType"),
             "workplace": row.get("workplaceType") or ("remote" if row.get("isRemote") is True else ""),
         }
+    if provider == "remotive":
+        return {
+            "title": row.get("title"), "url": row.get("url"),
+            "company": row.get("company_name"), "description": row.get("description"),
+            "location": row.get("candidate_required_location"),
+            "employment": _text(row.get("job_type")).replace("_", "-"), "workplace": "remote",
+        }
+    if provider == "jobicy":
+        return {
+            "title": row.get("jobTitle"), "url": row.get("url"), "company": row.get("companyName"),
+            "description": row.get("jobDescription") or row.get("jobExcerpt"),
+            "location": row.get("jobGeo"), "workplace": "remote",
+            "eligibility": "worldwide" if _text(row.get("jobGeo")).casefold() == "anywhere" else "",
+            "employment": " ".join(_text(kind) for kind in _array(row.get("jobType"))),
+        }
     return row
 
 
@@ -253,12 +274,13 @@ def _eligibility(location, workplace, title, description, explicit, country):
         return "restricted" if location else "uncertain"
     if re.search(PHYSICAL, labels):
         return "restricted"
-    if re.search(INDIA, location) or any(re.search(INDIA, limit) for limit in limits):
-        return "india"
-    if explicit == "india" or re.search(
-        r"\b(?:work remotely|remote work|remote role|remote position) (?:from|in|within)\s+india\b",
-        description,
-    ):
+    remote = re.search(r"\b(?:remote|virtual|distributed)\b", labels) or re.search(
+        r"\b(?:work (?:fully )?remotely|(?:fully remote|remote-first) (?:role|position|team)|"
+        r"(?:remote work|remote role|remote position) (?:from|in|within))\b", description,
+    )
+    if explicit == "india" or (remote and (
+        re.search(INDIA, location) or any(re.search(INDIA, limit) for limit in limits)
+    )):
         return "india"
 
     region = re.sub(MODE, "", location)
@@ -271,10 +293,10 @@ def _eligibility(location, workplace, title, description, explicit, country):
     if worldwide_label or explicit == "worldwide" or re.search(WORLD, description):
         return "worldwide"
     if country:
-        return "india" if country.upper() == "IN" else "restricted"
+        return "india" if country.upper() == "IN" and remote else "restricted"
     if explicit == "bengaluru-hybrid":
         return explicit
-    return "uncertain"
+    return "uncertain" if remote or explicit == "uncertain" else "restricted"
 
 
 def _normalize(row, source, provider):
@@ -332,7 +354,7 @@ def fetch(config: Mapping) -> Iterable[dict[str, str]]:
         if source.get("enabled") is False:
             continue
         provider = source.get("type")
-        if provider not in {*ENDPOINTS, "json", "rss"}:
+        if provider not in {*ENDPOINTS, *PUBLIC_FEEDS, "json", "rss"}:
             raise ValueError(f"Unsupported source type: {provider!r}")
         for row in _rows(source, provider, timeout, max_bytes, page_size, max_pages):
             job = _normalize(row, source, provider)

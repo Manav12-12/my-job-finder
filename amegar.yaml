@@ -9,3 +9,7 @@ pipelines:
     jobs:
       contract:
         argv: [python, -m, unittest, discover, -s, qa, -v]
+        failure_codes: [1]
+      source-fixtures:
+        argv: [python, -m, unittest, discover, -s, tests, -v]
+        failure_codes: [1]

@@ -41,7 +41,9 @@ Browser, scheduled, and CLI refreshes share a lock when using the same data dire
 The **Source health** section shows each attempted source's latest outcome, last attempt, last success, and any error.
 A source failure keeps its previous snapshot and allows other sources to refresh.
 A completed cycle with source errors still advances the schedule.
-The CLI returns a nonzero exit status if any source fails or a refresh is already running.
+The CLI returns a nonzero exit status if any source fails or if a forced refresh is already running.
+To refresh when the browser server is stopped, schedule `python -m internship_finder refresh --due` from the repository directory.
+Run it hourly from a user timer or cron. It uses the same persisted 48-hour interval and skips a refresh already in progress.
 
 ## Sources
 
@@ -52,6 +54,8 @@ The description is plain text, and multiple locations are joined with semicolons
 - For Greenhouse, Lever, and Ashby entries, set `type`, `board` (the careers page slug), and `company`.
   Select Lever's EU instance with `"region": "eu"`.
   Lever uses offset pagination up to `http.max_pages`, with `http.page_size` results per request.
+- The bundled `remotive` and `jobicy` connectors use their public listings endpoints and keep each provider's listing link and source attribution.
+  Use the app as a private catalog and follow the [Remotive API terms](https://github.com/remotive-com/remote-jobs-api) and [Jobicy fair-use guidelines](https://github.com/Jobicy/remote-jobs-api).
 - For an import feed, set `type` to `rss` or `json`, supply its HTTP(S) `url` and a fallback `company`, and set `authorized` to `true` once you have permission to import it.
   JSON accepts a list of jobs or an object with a `jobs` list.
   Supply `title`, `url`, and optionally `company`, `description`, `location`, `locations`, `employment`, `workplace`, and `eligibility` on each JSON job.
@@ -67,3 +71,6 @@ A bare remote label yields `uncertain` when there is no further geographic evide
 Add `restricted` to `filters.eligibility` to include listings with location constraints outside the target geography.
 
 Run the source tests with `python -m unittest discover -s tests -v`.
+Run the protected acceptance tests with `python -m unittest discover -s qa -v`.
+The optional Chromium trial uses Playwright in a separate verification environment.
+After installing Playwright and its Chromium browser, run `python qa/browser_trial.py .`.

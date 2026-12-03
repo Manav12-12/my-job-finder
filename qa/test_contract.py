@@ -1,9 +1,15 @@
+import http.client
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from threading import Thread
+from urllib.parse import urlencode
+from unittest.mock import patch
 
 from internship_finder.fit import assess
 from internship_finder.storage import Store
+from internship_finder.web import REFRESH_INTERVAL, CatalogServer, Product
 
 
 class Acceptance(unittest.TestCase):
@@ -33,3 +39,53 @@ class Acceptance(unittest.TestCase):
         self.assertIn("python", result["required_matches"])
         self.assertIn("sql", result["required_gaps"])
         self.assertIn("docker", result["preferred_gaps"])
+
+    def test_browser_write_boundary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "sources.json"
+            config.write_text(json.dumps({"sources": []}))
+            product = Product(root / "state", config)
+            with CatalogServer(product, 0) as server:
+                worker = Thread(target=server.serve_forever, daemon=True)
+                worker.start()
+                try:
+                    client = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    self.addCleanup(client.close)
+                    client.request("GET", "/")
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    # Chromium sends a null Origin on form submission under no-referrer.
+                    self.assertEqual(response.getheader("Referrer-Policy"), "same-origin")
+                    response.read()
+
+                    payload = urlencode({"resume": "Python"})
+                    for origin, status in (
+                        ("https://example.org", 403),
+                        ("null", 403),
+                        (f"http://127.0.0.1:{server.server_port}", 303),
+                    ):
+                        client.request("POST", "/resume", payload, {
+                            "Origin": origin,
+                            "Content-Type": "application/x-www-form-urlencoded",
+                        })
+                        response = client.getresponse()
+                        self.assertEqual(response.status, status)
+                        response.read()
+                        self.assertEqual(product.read_resume(), "Python" if status == 303 else "")
+                finally:
+                    server.shutdown()
+                    worker.join(timeout=5)
+
+    def test_refresh_catches_up_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "sources.json"
+            config.write_text(json.dumps({"sources": []}))
+            state = root / "state"
+            with patch("internship_finder.web.time", return_value=1):
+                self.assertEqual(Product(state, config).refresh(), "complete")
+            with patch("internship_finder.web.time", return_value=REFRESH_INTERVAL):
+                self.assertEqual(Product(state, config).refresh(), "current")
+            with patch("internship_finder.web.time", return_value=1 + REFRESH_INTERVAL):
+                self.assertEqual(Product(state, config).refresh(), "complete")

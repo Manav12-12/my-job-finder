@@ -6,3 +6,9 @@ requirements:
   FIT:
     specification: Resume matching distinguishes supported skills from missing skills and uncertain requirements.
     checks: [contract]
+  LOCAL-WRITES:
+    specification: Same-origin browser forms can update private application state while cross-origin writes are rejected.
+    checks: [contract]
+  SOURCE-ELIGIBILITY:
+    specification: Source imports distinguish explicit worldwide and India remote eligibility, Bengaluru hybrid, and remote roles with uncertain geography.
+    checks: [source-fixtures]

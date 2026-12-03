@@ -190,6 +190,7 @@ def listing(job, resume):
     url = escape(job["url"])
     description = str(job.get("description", ""))
     applied = job["applied"]
+    provenance = ", ".join(job["sources"])
     values = [
         option_label(str(job.get(field, ""))) for field in ("category", "employment", "eligibility")
         if job.get(field)
@@ -200,6 +201,7 @@ def listing(job, resume):
 <article>
   <h3><a href="{url}" rel="noreferrer">{title}</a></h3>
   <p class="meta">{company}{' · ' + location if location else ''}</p>
+  <p class="meta">Sources: {escape(provenance)}</p>
   <div class="tags">{tags}</div>
   <div class="actions">
     <form action="/applied" method="post">
@@ -318,7 +320,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; style-src 'unsafe-inline'; "
                          "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")

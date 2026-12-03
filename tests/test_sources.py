@@ -102,6 +102,37 @@ class SourcesTest(unittest.TestCase):
         )
         self.assertEqual([job["eligibility"] for job in jobs], ["restricted"] * 5)
 
+    def test_indian_office_location_does_not_imply_remote(self):
+        posting = {"title": TITLE, "absolute_url": URL, "content": "Work at our office."}
+        labels = ["Bengaluru, India", "Remote - India", "Hybrid - Bengaluru"]
+        jobs, _ = self.fetch_rows("greenhouse", [{"jobs": [
+            {**posting, "location": {"name": label}} for label in labels
+        ]}])
+        self.assertEqual([job["eligibility"] for job in jobs], ["india", "bengaluru-hybrid"])
+
+    def test_remotive_retains_listing_url_and_employer(self):
+        url = "https://remotive.com/remote-jobs/machine-learning-intern-1"
+        jobs, _ = self.fetch_rows("remotive", [{"jobs": [{
+            "title": TITLE, "url": url, "company_name": "Example Labs",
+            "candidate_required_location": "Worldwide", "job_type": "part_time",
+            "description": "<p>Build models.</p>",
+        }]}])
+        self.assertEqual([(job["url"], job["company"], job["eligibility"]) for job in jobs],
+                         [(url, "Example Labs", "worldwide")])
+
+    def test_jobicy_distinguishes_explicit_worldwide_and_unknown(self):
+        posting = {
+            "jobTitle": "Cybersecurity Engineer", "url": "https://jobicy.com/jobs/123",
+            "companyName": "Example Labs", "jobType": ["Part-Time"],
+        }
+        jobs, _ = self.fetch_rows("jobicy", [{"jobs": [
+            {**posting, "jobGeo": "Anywhere"},
+            {**posting, "jobGeo": "Remote"},
+            {**posting, "jobGeo": "United States"},
+        ]}])
+        self.assertEqual([(job["employment"], job["eligibility"]) for job in jobs],
+                         [("part-time", "worldwide"), ("part-time", "uncertain")])
+
     def test_bounded_response(self):
         config = {
             "sources": [{"type": "json", "url": URL, "authorized": True}],

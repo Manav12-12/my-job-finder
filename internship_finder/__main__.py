@@ -19,7 +19,8 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command")
     server = commands.add_parser("serve", help="start the loopback web application")
     server.add_argument("--port", type=int, default=8765)
-    commands.add_parser("refresh", help="refresh sources once and exit")
+    refresh = commands.add_parser("refresh", help="refresh sources once and exit")
+    refresh.add_argument("--due", action="store_true", help="skip if refreshed within the last 48 hours")
     args = parser.parse_args(argv)
     port = getattr(args, "port", 8765)
     if not 0 <= port <= 65535:
@@ -29,14 +30,15 @@ def main(argv=None):
     try:
         product = Product(args.data_dir.expanduser(), args.config.expanduser())
         if args.command == "refresh":
-            outcome = refresh_safely(product, force=True)
+            outcome = refresh_safely(product, force=not args.due)
             print({
                 "complete": "Sources refreshed.",
+                "current": "Sources are current.",
                 "errors": "Refresh finished with source errors. See source health in the web app.",
                 "busy": "A refresh is already running.",
                 "failed": "Refresh failed. See the error above.",
             }[outcome])
-            return 0 if outcome == "complete" else 1
+            return 0 if outcome in {"complete", "current"} or (args.due and outcome == "busy") else 1
         serve(product, port)
     except KeyboardInterrupt:
         return 130
