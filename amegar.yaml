@@ -1,0 +1,11 @@
+version: 1
+pipelines:
+  component:
+    jobs:
+      compile:
+        argv: [python, -m, compileall, -q, internship_finder]
+  full:
+    requirements: qa/requirements.yaml
+    jobs:
+      contract:
+        argv: [python, -m, unittest, discover, -s, qa, -v]

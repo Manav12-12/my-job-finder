@@ -1,0 +1,8 @@
+version: 1
+requirements:
+  TRACKING:
+    specification: A private SQLite catalog retains application status after a refresh of the same listing.
+    checks: [contract]
+  FIT:
+    specification: Resume matching distinguishes supported skills from missing skills and uncertain requirements.
+    checks: [contract]
