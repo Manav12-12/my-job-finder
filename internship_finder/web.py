@@ -5,6 +5,7 @@ import logging
 import os
 import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
 from html import escape
 from http import HTTPStatus
@@ -21,6 +22,7 @@ from .storage import Store
 
 
 REFRESH_INTERVAL = 48 * 60 * 60
+DEFAULT_SOURCE_CONCURRENCY = 6
 MAX_FORM_BYTES = 512 * 1024
 FILTERS = {
     "category": "Category",
@@ -143,17 +145,29 @@ class Product:
                     if name in configured:
                         raise ValueError(f"Duplicate source: {name}")
                     configured[name] = entry
+                concurrency = config.get("source_concurrency", DEFAULT_SOURCE_CONCURRENCY)
+                if type(concurrency) is not int or not 1 <= concurrency <= 24:
+                    raise ValueError("source_concurrency must be an integer from 1 to 24")
                 failed = False
-                with self.store() as store:
-                    for name, entry in configured.items():
+                with self.store() as store, ThreadPoolExecutor(max_workers=concurrency) as workers:
+                    pending = {
+                        workers.submit(fetch_snapshot, config, entry): name
+                        for name, entry in configured.items()
+                    }
+                    for result in as_completed(pending):
+                        name = pending[result]
                         try:
-                            store.refresh(name, fetch({**config, "sources": [entry]}))
+                            store.refresh(name, result.result())
                         except (OSError, ValueError, TypeError, KeyError, SyntaxError, HTTPException) as error:
                             failed = True
                             store.record_failure(name, str(error) or type(error).__name__)
 
                 schedule.execute("INSERT OR REPLACE INTO refresh VALUES (1, ?)", (time(),))
                 return "errors" if failed else "complete"
+
+
+def fetch_snapshot(config, entry):
+    return list(fetch({**config, "sources": [entry]}))
 
 
 def source_name(entry):
@@ -191,6 +205,10 @@ def listing(job, resume):
     description = str(job.get("description", ""))
     applied = job["applied"]
     provenance = ", ".join(job["sources"])
+    apply_link = (
+        f'<a href="{escape(job["apply_url"])}" rel="noreferrer">Apply on source</a>'
+        if job.get("apply_url") else ""
+    )
     values = [
         option_label(str(job.get(field, ""))) for field in ("category", "employment", "eligibility")
         if job.get(field)
@@ -204,6 +222,7 @@ def listing(job, resume):
   <p class="meta">Sources: {escape(provenance)}</p>
   <div class="tags">{tags}</div>
   <div class="actions">
+    {apply_link}
     <form action="/applied" method="post">
       <input type="hidden" name="url" value="{url}">
       <button name="applied" value="{0 if applied else 1}">{'Undo applied' if applied else 'Mark applied'}</button>
@@ -224,6 +243,8 @@ def source_health(source):
 
 
 def catalog_page(jobs, sources, resume, query):
+    now = time()
+    jobs = [job for job in jobs if job.get("expires_at", now + 1) > now]
     selected = {key: query.get(key, [""])[0] for key in FILTERS}
     search = query.get("q", [""])[0]
     terms = search.casefold().split()
@@ -265,6 +286,7 @@ def catalog_page(jobs, sources, resume, query):
     status = f'<p class="notice" role="status">{notice}</p>' if notice else ""
     health = "".join(source_health(source) for source in sources)
     health = f'<ul class="health">{health}</ul>' if health else "<p>No sources have reported yet.</p>"
+    healthy = sum(source["status"] == "ok" for source in sources)
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Internship Finder</title><style>{CSS}</style></head>
@@ -299,6 +321,7 @@ def catalog_page(jobs, sources, resume, query):
     <h2>Source health</h2>
     <form action="/refresh" method="post"><button>Refresh sources</button></form>
   </div>
+  <p class="meta">{healthy} of {len(sources)} sources checked successfully in their latest attempt.</p>
   {health}
 </section>
 </main></body></html>"""

@@ -1,6 +1,6 @@
 {
   "http": {
-    "timeout_seconds": 10,
+    "timeout_seconds": 18,
     "max_bytes": 33554432,
     "page_size": 100,
     "max_pages": 20
@@ -13,8 +13,7 @@
     "employment": [
       "internship",
       "part-time",
-      "contract",
-      "unspecified"
+      "contract"
     ],
     "eligibility": [
       "worldwide",
@@ -24,64 +23,71 @@
     ]
   },
   "sources": [
-    {
-      "type": "greenhouse",
-      "board": "datadog",
-      "company": "Datadog"
-    },
-    {
-      "type": "lever",
-      "board": "palantir",
-      "company": "Palantir"
-    },
-    {
-      "type": "ashby",
-      "board": "Ashby",
-      "company": "Ashby"
-    },
-    {
-      "type": "greenhouse",
-      "board": "anthropic",
-      "company": "Anthropic"
-    },
-    {
-      "type": "lever",
-      "board": "shieldai",
-      "company": "Shield AI"
-    },
-    {
-      "type": "ashby",
-      "board": "replit",
-      "company": "Replit"
-    },
-    {
-      "type": "ashby",
-      "board": "openai",
-      "company": "OpenAI"
-    },
-    {
-      "type": "remotive",
-      "company": "Remotive",
-      "name": "Remotive"
-    },
-    {
-      "type": "jobicy",
-      "company": "Jobicy",
-      "name": "Jobicy"
-    },
-    {
-      "type": "rss",
-      "url": "https://example.org/jobs.rss",
-      "company": "Example",
-      "authorized": false,
-      "enabled": false
-    },
-    {
-      "type": "json",
-      "url": "https://example.org/jobs.json",
-      "company": "Example",
-      "authorized": false,
-      "enabled": false
-    }
-  ]
+    {"type": "greenhouse", "board": "datadog", "company": "Datadog"},
+    {"type": "lever", "board": "palantir", "company": "Palantir"},
+    {"type": "ashby", "board": "Ashby", "company": "Ashby"},
+    {"type": "greenhouse", "board": "anthropic", "company": "Anthropic"},
+    {"type": "lever", "board": "shieldai", "company": "Shield AI"},
+    {"type": "ashby", "board": "replit", "company": "Replit"},
+    {"type": "ashby", "board": "openai", "company": "OpenAI"},
+    {"type": "remotive", "company": "Remotive", "name": "Remotive"},
+    {"type": "jobicy", "company": "Jobicy", "name": "Jobicy"},
+    {"type": "greenhouse", "board": "cloudflare", "company": "cloudflare"},
+    {"type": "greenhouse", "board": "okta", "company": "okta"},
+    {"type": "greenhouse", "board": "tanium", "company": "tanium"},
+    {"type": "greenhouse", "board": "rubrik", "company": "rubrik"},
+    {"type": "greenhouse", "board": "securityscorecard", "company": "securityscorecard"},
+    {"type": "greenhouse", "board": "recordedfuture", "company": "recordedfuture"},
+    {"type": "greenhouse", "board": "bugcrowd", "company": "bugcrowd"},
+    {"type": "greenhouse", "board": "beyondtrust", "company": "beyondtrust"},
+    {"type": "greenhouse", "board": "elastic", "company": "elastic"},
+    {"type": "greenhouse", "board": "grafanalabs", "company": "grafanalabs"},
+    {"type": "greenhouse", "board": "mongodb", "company": "mongodb"},
+    {"type": "greenhouse", "board": "scaleai", "company": "scaleai"},
+    {"type": "greenhouse", "board": "databricks", "company": "databricks"},
+    {"type": "greenhouse", "board": "nuro", "company": "nuro"},
+    {"type": "greenhouse", "board": "waymo", "company": "waymo"},
+    {"type": "greenhouse", "board": "figureai", "company": "figureai"},
+    {"type": "greenhouse", "board": "togetherai", "company": "togetherai"},
+    {"type": "greenhouse", "board": "reddit", "company": "reddit"},
+    {"type": "greenhouse", "board": "discord", "company": "discord"},
+    {"type": "greenhouse", "board": "roblox", "company": "roblox"},
+    {"type": "greenhouse", "board": "figma", "company": "figma"},
+    {"type": "greenhouse", "board": "stripe", "company": "stripe"},
+    {"type": "greenhouse", "board": "block", "company": "block"},
+    {"type": "greenhouse", "board": "coinbase", "company": "coinbase"},
+    {"type": "greenhouse", "board": "airtable", "company": "airtable"},
+    {"type": "greenhouse", "board": "asana", "company": "asana"},
+    {"type": "greenhouse", "board": "dropbox", "company": "dropbox"},
+    {"type": "greenhouse", "board": "twilio", "company": "twilio"},
+    {"type": "greenhouse", "board": "gitlab", "company": "gitlab"},
+    {"type": "greenhouse", "board": "canonical", "company": "canonical"},
+    {"type": "greenhouse", "board": "remote", "company": "remote"},
+    {"type": "greenhouse", "board": "intercom", "company": "intercom"},
+    {"type": "greenhouse", "board": "cockroachlabs", "company": "cockroachlabs"},
+    {"type": "greenhouse", "board": "groww", "company": "groww"},
+    {"type": "greenhouse", "board": "abnormalsecurity", "company": "abnormalsecurity"},
+    {"type": "greenhouse", "board": "expel", "company": "expel"},
+    {"type": "greenhouse", "board": "corelight", "company": "corelight"},
+    {"type": "greenhouse", "board": "netskope", "company": "netskope"},
+    {"type": "lever", "board": "crypto", "company": "crypto"},
+    {"type": "lever", "board": "zoox", "company": "zoox"},
+    {"type": "lever", "board": "cred", "company": "cred"},
+    {"type": "greenhouse", "board": "dragos", "company": "dragos"},
+    {"type": "greenhouse", "board": "guidepointsecurity", "company": "guidepointsecurity"},
+    {"type": "greenhouse", "board": "axonius", "company": "axonius"},
+    {"type": "greenhouse", "board": "saltsecurity", "company": "saltsecurity"},
+    {"type": "greenhouse", "board": "island", "company": "island"},
+    {"type": "greenhouse", "board": "torq", "company": "torq"},
+    {"type": "greenhouse", "board": "axon", "company": "axon"},
+    {"type": "greenhouse", "board": "bigid", "company": "bigid"},
+    {"type": "greenhouse", "board": "yugabyte", "company": "yugabyte"},
+    {"type": "greenhouse", "board": "neo4j", "company": "neo4j"},
+    {"type": "greenhouse", "board": "dataiku", "company": "dataiku"},
+    {"type": "greenhouse", "board": "fivetran", "company": "fivetran"},
+    {"type": "greenhouse", "board": "tigera", "company": "tigera"},
+    {"type": "himalayas", "company": "Himalayas"},
+    {"type": "weworkremotely", "company": "We Work Remotely"}
+  ],
+  "source_concurrency": 8
 }

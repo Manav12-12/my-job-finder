@@ -3,7 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from threading import Thread
+from threading import Barrier, Thread
 from urllib.parse import urlencode
 from unittest.mock import patch
 
@@ -89,3 +89,26 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(Product(state, config).refresh(), "current")
             with patch("internship_finder.web.time", return_value=1 + REFRESH_INTERVAL):
                 self.assertEqual(Product(state, config).refresh(), "complete")
+
+    def test_refresh_fetches_sources_concurrently_and_keeps_partial_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / "sources.json"
+            config.write_text(json.dumps({
+                "source_concurrency": 2,
+                "sources": [{"type": "greenhouse", "board": board} for board in ("one", "two")],
+            }))
+            product = Product(root / "state", config)
+            both_fetching = Barrier(2, timeout=2)
+
+            def fetch(config):
+                both_fetching.wait()
+                if config["sources"][0]["board"] == "two":
+                    raise TimeoutError("Feed timed out")
+                return []
+
+            with patch("internship_finder.web.fetch", side_effect=fetch):
+                self.assertEqual(product.refresh(), "errors")
+            with product.store() as store:
+                self.assertEqual([(row["source"], row["status"]) for row in store.sources()],
+                                 [("greenhouse:one", "ok"), ("greenhouse:two", "error")])

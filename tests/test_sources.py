@@ -133,6 +133,25 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual([(job["employment"], job["eligibility"]) for job in jobs],
                          [("part-time", "worldwide"), ("part-time", "uncertain")])
 
+    def test_himalayas_queries_and_preserves_application_url(self):
+        url = "https://himalayas.app/companies/example/jobs/ml-intern"
+        posting = {
+            "title": TITLE, "guid": url, "companyName": "Example",
+            "employmentType": "Intern", "expiryDate": 4_000_000_000,
+            "applicationLink": url + "?utm_source=api",
+        }
+        jobs, calls = self.fetch_rows("himalayas", [{"jobs": [
+            posting,
+            {**posting, "timezoneRestrictions": [-5, -4]},
+            {**posting, "expiryDate": 1},
+        ]}], queries=["machine learning"])
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["eligibility"], "worldwide")
+        self.assertEqual(jobs[0]["apply_url"], posting["applicationLink"])
+        query = parse_qs(urlsplit(calls[0].args[0].full_url).query)
+        self.assertEqual(query["country"], ["IN"])
+        self.assertEqual(query["q"], ["machine learning"])
+
     def test_bounded_response(self):
         config = {
             "sources": [{"type": "json", "url": URL, "authorized": True}],

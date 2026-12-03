@@ -3,8 +3,10 @@
 import json
 import re
 from collections.abc import Iterable, Mapping
+from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
+from time import time
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
@@ -18,6 +20,8 @@ ENDPOINTS = {
 PUBLIC_FEEDS = {
     "remotive": "https://remotive.com/api/remote-jobs",
     "jobicy": "https://jobicy.com/api/v2/remote-jobs?count=100",
+    "himalayas": "https://himalayas.app/jobs/api/search",
+    "weworkremotely": "https://weworkremotely.com/remote-jobs.rss",
 }
 ELIGIBILITIES = {"worldwide", "india", "restricted", "uncertain", "bengaluru-hybrid"}
 ROLE_PATTERNS = {
@@ -27,7 +31,8 @@ ROLE_PATTERNS = {
                      r"soc (?:analyst|intern))\b",
     "machine-learning": r"\b(?:ai|ml|artificial intelligence|machine learning|deep learning|"
                         r"applied scientist|computer vision|nlp|natural language processing|"
-                        r"generative ai|llms?|data scien\w*)\b",
+                        r"generative ai|llms?|data scien\w*|ai agents?|agentic|foundation models?|"
+                        r"model (?:evaluation|training)|reinforcement learning|robotics research)\b",
 }
 EMPLOYMENT_PATTERNS = {
     "internship": r"\b(?:intern(?:ship)?s?|co[\s-]?op)\b",
@@ -183,8 +188,27 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
                 break
         return
 
+    if provider == "himalayas":
+        queries = source.get("queries", ["machine learning", "cybersecurity", "ai research", "agentic ai"])
+        if not isinstance(queries, list) or not queries or any(not _text(term) for term in queries):
+            raise ValueError("Himalayas queries must be a nonempty list of search terms")
+        for term in dict.fromkeys(queries):
+            for page in range(1, max_pages + 1):
+                query = urlencode({
+                    "q": term, "country": "IN", "page": page,
+                    "employment_type": "Intern,Part Time,Contractor,Temporary",
+                })
+                payload = _object(json.loads(_read(f"{url}?{query}", timeout, max_bytes)))
+                rows = payload.get("jobs")
+                if not isinstance(rows, list):
+                    raise ValueError("Expected a list of Himalayas postings")
+                yield from rows
+                if len(rows) < 20 or (type(payload.get("totalCount")) is int and page * 20 >= payload["totalCount"]):
+                    break
+        return
+
     body = _read(url, timeout, max_bytes)
-    if provider == "rss":
+    if provider in {"rss", "weworkremotely"}:
         yield from _rss_rows(body, url)
         return
     payload = json.loads(body)
@@ -254,6 +278,31 @@ def _provider_fields(row, provider):
             "eligibility": "worldwide" if _text(row.get("jobGeo")).casefold() == "anywhere" else "",
             "employment": " ".join(_text(kind) for kind in _array(row.get("jobType"))),
         }
+    if provider == "himalayas":
+        locations = [_text(place) for place in _array(row.get("locationRestrictions"))]
+        locations = list(filter(None, locations))
+        offsets = _array(row.get("timezoneRestrictions"))
+        india = any(place.upper() in {"IN", "IND"} or re.search(INDIA, place, re.I) for place in locations)
+        if (locations and not india) or (offsets and 5.5 not in offsets):
+            eligibility = "restricted"
+        elif india or (offsets and not {-11, 0, 5.5, 14}.issubset(offsets)):
+            eligibility = "india"
+        else:
+            eligibility = "worldwide"
+        return {
+            "title": row.get("title"), "url": row.get("guid"), "company": row.get("companyName"),
+            "description": row.get("description") or row.get("excerpt"),
+            "location": "India eligible" if eligibility == "india" else "Remote - Worldwide",
+            "employment": row.get("employmentType"), "workplace": "remote", "eligibility": eligibility,
+        }
+    if provider == "weworkremotely":
+        employer, separator, role = _text(row.get("title")).partition(": ")
+        region = _text(row.get("region"))
+        return {
+            **row, "title": role if separator else employer, "company": employer if separator else "",
+            "location": region, "employment": row.get("type"), "workplace": "remote",
+            "eligibility": "worldwide" if region.casefold() in {"anywhere in the world", "worldwide", "anywhere"} else "",
+        }
     return row
 
 
@@ -268,7 +317,9 @@ def _eligibility(location, workplace, title, description, explicit, country):
     if any(not re.search(f"{INDIA}|{WORLD}|anywhere in the world", limit)
            and not re.fullmatch(r"(?:anywhere|the world|worldwide)", limit.strip()) for limit in limits):
         return "restricted"
-    if re.search(r"\bhybrid\b", labels) or workplace == "hybrid":
+    if re.search(r"\bhybrid\b", labels) or re.search(
+        r"\bhybrid (?:role|position|work model|work arrangement|work schedule|working model)\b", description
+    ):
         if re.search(BENGALURU, location) or explicit == "bengaluru-hybrid":
             return "bengaluru-hybrid"
         return "restricted" if location else "uncertain"
@@ -308,8 +359,12 @@ def _normalize(row, source, provider):
     company = _text(fields.get("company") or source.get("company") or source.get("board"))
     if not title or not company or not _http_url(url):
         return None
+    description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
+    role_evidence = title
+    if re.search(r"\b(?:research|engineering|technical) intern(?:ship)?\b", title, re.I):
+        role_evidence = f"{title} {description}"
     category = next(
-        (name for name, pattern in ROLE_PATTERNS.items() if re.search(pattern, title, re.I)),
+        (name for name, pattern in ROLE_PATTERNS.items() if re.search(pattern, role_evidence, re.I)),
         "",
     )
     if not category:
@@ -320,14 +375,13 @@ def _normalize(row, source, provider):
          if re.search(pattern, f"{title} {employment_text}", re.I)),
         "unspecified",
     )
-    description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
     locations = [_location(fields.get("location")), *map(_location, _array(fields.get("locations")))]
     location = "; ".join(dict.fromkeys(filter(None, locations)))
     eligibility = _eligibility(
         location, _text(fields.get("workplace")), title, description,
         _text(fields.get("eligibility")), _text(fields.get("country")),
     )
-    return {
+    job = {
         "url": url,
         "title": title,
         "company": company,
@@ -337,9 +391,24 @@ def _normalize(row, source, provider):
         "employment": employment,
         "category": category,
     }
+    if provider == "himalayas":
+        expires = row.get("expiryDate")
+        apply_url = _text(row.get("applicationLink"))
+        if type(expires) not in (float, int) or expires <= time() or not _http_url(apply_url):
+            return None
+        job.update(expires_at=expires, apply_url=apply_url)
+    if provider == "weworkremotely" and row.get("expires_at"):
+        try:
+            expires = parsedate_to_datetime(row["expires_at"]).timestamp()
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if expires <= time():
+            return None
+        job["expires_at"] = expires
+    return job
 
 
-def fetch(config: Mapping) -> Iterable[dict[str, str]]:
+def fetch(config: Mapping) -> Iterable[dict[str, str | int | float]]:
     """Yield normalized postings using the configuration documented in README.md."""
     http = config.get("http", {})
     timeout = _bounded_int(http, "timeout_seconds", 10, 60)

@@ -56,6 +56,10 @@ The description is plain text, and multiple locations are joined with semicolons
   Lever uses offset pagination up to `http.max_pages`, with `http.page_size` results per request.
 - The bundled `remotive` and `jobicy` connectors use their public listings endpoints and keep each provider's listing link and source attribution.
   Use the app as a private catalog and follow the [Remotive API terms](https://github.com/remotive-com/remote-jobs-api) and [Jobicy fair-use guidelines](https://github.com/Jobicy/remote-jobs-api).
+- The `himalayas` connector searches India-compatible remote listings for several specialty terms and preserves its returned application link.
+  The `weworkremotely` connector reads its public remote feed.
+  The catalog hides expired listings from both sources.
+  See the [Himalayas API terms](https://himalayas.app/api) and [We Work Remotely feed](https://weworkremotely.com/remote-job-rss-feed).
 - For an import feed, set `type` to `rss` or `json`, supply its HTTP(S) `url` and a fallback `company`, and set `authorized` to `true` once you have permission to import it.
   JSON accepts a list of jobs or an object with a `jobs` list.
   Supply `title`, `url`, and optionally `company`, `description`, `location`, `locations`, `employment`, `workplace`, and `eligibility` on each JSON job.
@@ -65,10 +69,13 @@ The description is plain text, and multiple locations are joined with semicolons
   Request and feed parsing errors propagate to the caller.
 
 The filters select AI and machine learning or cybersecurity roles by title.
-The default employment filter keeps internships, part-time and contract roles, and postings with no clear employment type.
+The default employment filter keeps internships, part-time and contract roles.
 The default geography filter keeps `worldwide`, `india`, `bengaluru-hybrid`, and `uncertain` listings.
 A bare remote label yields `uncertain` when there is no further geographic evidence.
 Add `restricted` to `filters.eligibility` to include listings with location constraints outside the target geography.
+The bundled configuration includes 65 separate employer boards and public job networks.
+`source_concurrency` controls how many sources are fetched in parallel.
+The source health view reports failures per source and keeps the previous successful snapshot when a source fails.
 
 Run the source tests with `python -m unittest discover -s tests -v`.
 Run the protected acceptance tests with `python -m unittest discover -s qa -v`.
