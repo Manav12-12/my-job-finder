@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing, contextmanager
+from datetime import datetime, timezone
 from html import escape
 from http import HTTPStatus
 from http.client import HTTPException
@@ -14,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Thread
 from time import time
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .fit import assess
 from .sources import fetch
@@ -24,6 +25,16 @@ from .storage import Store
 REFRESH_INTERVAL = 48 * 60 * 60
 DEFAULT_SOURCE_CONCURRENCY = 6
 MAX_FORM_BYTES = 512 * 1024
+PAGE_SIZE = 12
+VIEWS = {
+    "/jobs": "Jobs",
+    "/internships": "Internships",
+    "/apprenticeships": "Apprenticeships",
+    "/saved": "Saved",
+    "/sources": "Sources",
+}
+EMPLOYMENT_VIEWS = {"/internships": "internship", "/apprenticeships": "apprenticeship"}
+WORKSPACE_PATHS = {"/", *VIEWS}
 FILTERS = {
     "category": "Category",
     "eligibility": "Eligibility",
@@ -38,30 +49,25 @@ FIT_FIELDS = {
     "preferred_gaps": "Preferred skills missing",
     "unknowns": "Uncertain criteria",
 }
-CSS = """
-:root{color-scheme:dark;background:#0b100e;color:#e7f0eb;font:16px/1.55 system-ui,sans-serif;
---green:#8ee8ae;--muted:#a8bbb0;--border:#2d4437;--panel:#131d17}
-*{box-sizing:border-box}body{margin:0}main{max-width:72rem;margin:auto;padding:2rem 1.25rem 4rem}
-header,.toolbar,.filters,.actions{display:flex;gap:1rem;flex-wrap:wrap;align-items:center}
-header,.toolbar{justify-content:space-between}header{border-bottom:1px solid var(--border)}
-h1{font-size:clamp(2rem,5vw,3rem);letter-spacing:-.045em;margin:.5rem 0 1rem}
-h2,h3{line-height:1.25;margin:0 0 .65rem}a,summary{color:var(--green)}
-summary{cursor:pointer;font-weight:600}a:hover{text-decoration:none}
-section{margin:1.5rem 0}.panel,article{padding:1.15rem;border:1px solid var(--border);
-border-radius:.75rem;background:var(--panel)}article+article{margin-top:.85rem}
-.filters,.actions{align-items:end}.filters label{flex:1 1 9rem}.filters .search{flex:2 1 16rem}
-input,select,textarea,button{border:1px solid var(--border);border-radius:.45rem;
-font:inherit;color:inherit;background:#0b100e;padding:.5rem .75rem}
-input,select,textarea{display:block;width:100%;margin-top:.25rem}textarea{resize:vertical}
-button{cursor:pointer;color:var(--green);font-weight:600}
-button.primary{background:var(--green);color:#0b100e;border-color:var(--green)}
-:focus-visible{outline:2px solid var(--green);outline-offset:3px}
-.meta,.tags{color:var(--muted);margin:.4rem 0 .85rem}.tags{display:flex;gap:.5rem;flex-wrap:wrap}
-.tags span{padding:.13rem .55rem;border:1px solid var(--border);border-radius:1rem;font-size:.88rem}
-details{margin-top:.85rem}dd{margin:0 0 .65rem;color:var(--muted)}
-.description{white-space:pre-wrap;overflow-wrap:anywhere}.health{overflow-wrap:anywhere}
-.notice{border-left:3px solid var(--green);padding-left:.75rem}nav{display:flex;gap:1rem}
-"""
+ASSETS = Path(__file__).with_name("workspace")
+
+
+def active_sources(config):
+    if not isinstance(config, dict) or not isinstance(config.get("sources"), list):
+        raise ValueError("Source configuration must contain a sources list")
+    configured = {}
+    for entry in config["sources"]:
+        if not isinstance(entry, dict):
+            raise ValueError("Each source must be an object")
+        if entry.get("enabled") is False:
+            continue
+        if entry.get("type") in ("rss", "json") and entry.get("authorized") is not True:
+            continue
+        name = source_name(entry)
+        if name in configured:
+            raise ValueError(f"Duplicate source: {name}")
+        configured[name] = entry
+    return configured
 
 
 class Product:
@@ -111,6 +117,27 @@ class Product:
             finally:
                 temporary.unlink(missing_ok=True)
 
+    def last_refresh(self):
+        with closing(sqlite3.connect(self.schedule)) as schedule:
+            exists = schedule.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'refresh'"
+            ).fetchone()
+            row = schedule.execute("SELECT completed FROM refresh WHERE id = 1").fetchone() if exists else None
+            return row[0] if row else None
+
+    def source_dashboard(self, sources):
+        error = ""
+        try:
+            configured = active_sources(json.loads(self.config.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            configured = {}
+            error = "Unable to read the source configuration."
+        reported = {source["source"]: source for source in sources}
+        for name in configured.keys() - reported.keys():
+            reported[name] = dict(source=name, status="pending", error=None, count=None,
+                                  last_attempt=None, last_success=None)
+        return [reported[name] for name in sorted(reported)], self.last_refresh(), error
+
     def refresh(self, *, force=False):
         """Return the outcome of one refresh, or report that none was needed."""
         with closing(sqlite3.connect(self.schedule, timeout=0)) as schedule:
@@ -131,20 +158,7 @@ class Product:
                     return "current"
 
                 config = json.loads(self.config.read_text(encoding="utf-8"))
-                if not isinstance(config, dict) or not isinstance(config.get("sources"), list):
-                    raise ValueError("Source configuration must contain a sources list")
-                configured = {}
-                for entry in config["sources"]:
-                    if not isinstance(entry, dict):
-                        raise ValueError("Each source must be an object")
-                    if entry.get("enabled") is False:
-                        continue
-                    if entry.get("type") in ("rss", "json") and entry.get("authorized") is not True:
-                        continue
-                    name = source_name(entry)
-                    if name in configured:
-                        raise ValueError(f"Duplicate source: {name}")
-                    configured[name] = entry
+                configured = active_sources(config)
                 concurrency = config.get("source_concurrency", DEFAULT_SOURCE_CONCURRENCY)
                 if type(concurrency) is not int or not 1 <= concurrency <= 24:
                     raise ValueError("source_concurrency must be an integer from 1 to 24")
@@ -184,98 +198,273 @@ def option_label(value):
     }.get(value, value.replace("-", " ").capitalize())
 
 
+def date_value(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        date = datetime.fromisoformat(value)
+        if date.tzinfo:
+            return date.astimezone(timezone.utc)
+        return date
+    except (ValueError, OverflowError):
+        return None
+
+
+def date_label(date):
+    if date is None:
+        return "Unknown"
+    label = date.strftime("%d %b %Y, %H:%M")
+    zone = " UTC" if date.tzinfo else " (time zone unspecified)"
+    return f'<time datetime="{date.isoformat()}">{label}{zone}</time>'
+
+
+def publication(job):
+    published = date_value(job.get("published_at"))
+    if published is not None:
+        return published, "Published"
+    first_seen = date_value(job.get("first_seen"))
+    return first_seen, "Publication date unknown · First seen" if first_seen else "Publication date"
+
+
+def listing_key(job):
+    date, _ = publication(job)
+    stamp = date.replace(tzinfo=timezone.utc).isoformat() if date else ""
+    return stamp, job["url"]
+
+
+def page_url(path, parameters):
+    return path + ("?" + urlencode(parameters) if parameters else "")
+
+
+def return_field(target):
+    return f'<input type="hidden" name="return_to" value="{escape(target)}">'
+
+
 def fit_details(resume, description):
     if not resume.strip():
-        return '<a href="#resume">Add resume text to assess fit</a>'
+        return '<p><a href="#resume">Add resume text to assess fit</a></p>'
     result = assess(resume, description)
     score = result["score"]
-    heading = f"Fit details · {score:.0%} matched" if score is not None else "Fit details"
-    criteria = "".join(
-        f"<dt>{label}</dt><dd>{escape(', '.join(result[key])) or 'None identified'}</dd>"
-        for key, label in FIT_FIELDS.items()
-    )
-    return f"<details><summary>{heading}</summary><dl>{criteria}</dl></details>"
+    heading = f"Fit details · {score:.0%} matched" if score is not None else "Fit details · Unknown"
+    criteria = []
+    for key, label in FIT_FIELDS.items():
+        entries = []
+        for item in result[key]:
+            notes = result["evidence"].get(item) or [result["uncertainty"].get(item)]
+            detail = "".join(f'<p class="evidence">{escape(note)}</p>' for note in notes if note)
+            entries.append(f"<li>{escape(item)}{detail}</li>")
+        values = f'<ul>{"".join(entries)}</ul>' if entries else "None identified"
+        criteria.append(f"<dt>{label}</dt><dd>{values}</dd>")
+    return f'<details class="fit"><summary>{heading}</summary><dl>{"".join(criteria)}</dl></details>'
 
 
-def listing(job, resume):
+def listing(job, resume, target, now):
     title = escape(str(job.get("title", "Untitled listing")))
     company = escape(str(job.get("company", "")))
     location = escape(str(job.get("location", "")))
     url = escape(job["url"])
     description = str(job.get("description", ""))
-    applied = job["applied"]
-    provenance = ", ".join(job["sources"])
-    apply_link = (
-        f'<a href="{escape(job["apply_url"])}" rel="noreferrer">Apply on source</a>'
-        if job.get("apply_url") else ""
-    )
-    values = [
-        option_label(str(job.get(field, ""))) for field in ("category", "employment", "eligibility")
-        if job.get(field)
+    provenance = escape(", ".join(job["sources"]))
+    apply_url = job.get("apply_url")
+    if not isinstance(apply_url, str):
+        apply_url = ""
+    try:
+        apply_parts = urlsplit(apply_url or "")
+        valid_apply = apply_parts.scheme in {"http", "https"} and apply_parts.hostname
+    except ValueError:
+        valid_apply = False
+    apply_link = f'<a class="button primary" href="{escape(apply_url) if valid_apply else url}" rel="noreferrer">Apply on source</a>'
+    date, date_kind = publication(job)
+    employment = option_label(job.get("employment") or "job")
+    eligibility = option_label(job.get("eligibility") or "uncertain")
+    state = listing_state(job, now)
+    category = option_label(job["category"]) if job.get("category") else ""
+    tags = [
+        ("type", employment),
+        ("eligibility", f"Eligibility: {eligibility}"),
+        ("current" if state == "current" else "attention", option_label(state)),
+        ("current" if job["applied"] else "", "Applied" if job["applied"] else "Not applied"),
     ]
-    values.extend(["Stale" if job["stale"] else "Current", "Applied" if applied else "Not applied"])
-    tags = "".join(f"<span>{escape(value)}</span>" for value in values)
+    if category:
+        tags.insert(1, ("", category))
+    badges = "".join(f'<span class="{kind}">{escape(label)}</span>' for kind, label in tags)
+    actions = []
+    for field, endpoint, positive, negative in (
+        ("saved", "/save", "Save listing", "Remove saved listing"),
+        ("applied", "/applied", "Mark applied", "Undo applied"),
+    ):
+        value = job[field]
+        actions.append(f"""<form action="{endpoint}" method="post">
+          {return_field(target)}<input type="hidden" name="url" value="{url}">
+          <button name="{field}" value="{int(not value)}">{negative if value else positive}</button>
+        </form>""")
     return f"""
-<article>
-  <h3><a href="{url}" rel="noreferrer">{title}</a></h3>
+<article class="listing">
+  <div class="tags">{badges}</div>
+  <h3 tabindex="-1"><a href="{url}" rel="noreferrer">{title}</a></h3>
   <p class="meta">{company}{' · ' + location if location else ''}</p>
-  <p class="meta">Sources: {escape(provenance)}</p>
-  <div class="tags">{tags}</div>
-  <div class="actions">
-    {apply_link}
-    <form action="/applied" method="post">
-      <input type="hidden" name="url" value="{url}">
-      <button name="applied" value="{0 if applied else 1}">{'Undo applied' if applied else 'Mark applied'}</button>
-    </form>
-    {fit_details(resume, description)}
-  </div>
+  <p class="meta">{date_kind}: {date_label(date)}</p>
+  <div class="actions">{apply_link}{''.join(actions)}</div>
+  {fit_details(resume, description)}
   <details><summary>Listing description</summary><p class="description">{escape(description)}</p></details>
+  <p class="meta provenance">Sources: {provenance}</p>
 </article>"""
 
 
-def source_health(source):
-    error = f'<br>{escape(source["error"])}' if source["error"] else ""
-    return (
-        f'<li><strong>{escape(source["source"])}</strong> · '
-        f'{escape(source["status"])}<br>Last attempt {escape(source["last_attempt"])}'
-        f'<br>Last success {escape(source["last_success"] or "Never")}{error}</li>'
+def source_health(source, now):
+    error = f'<p class="error">{escape(source["error"])}</p>' if source["error"] else ""
+    success = date_value(source["last_success"])
+    status, style = {
+        "ok": ("Healthy", "current"),
+        "error": ("Source outage", "attention"),
+        "pending": ("Awaiting first refresh", ""),
+    }[source["status"]]
+    fresh = "Unknown"
+    if success:
+        age = now - success.replace(tzinfo=timezone.utc).timestamp()
+        fresh = "Within 48 hours" if age < REFRESH_INTERVAL else "48 hours or older"
+    count = source["count"] if source["count"] is not None else "Unknown"
+    return f"""
+<article class="source">
+  <div class="tags"><span class="{style}">{status}</span></div>
+  <h3>{escape(source["source"])}</h3>
+  <dl>
+    <dt>Last attempt</dt><dd>{date_label(date_value(source["last_attempt"]))}</dd>
+    <dt>Last success</dt><dd>{date_label(success)}</dd>
+    <dt>Latest successful yield</dt><dd>{count}</dd>
+    <dt>Snapshot freshness</dt><dd>{fresh}</dd>
+  </dl>
+  {error}
+</article>"""
+
+
+def sources_section(sources, last, error, target, now):
+    next_due = last + REFRESH_INTERVAL if last is not None else None
+    schedule = (
+        date_label(datetime.fromtimestamp(next_due, timezone.utc))
+        if next_due is not None else "Due now"
     )
+    if next_due is not None and next_due <= now:
+        schedule += " · Due"
+    refreshed = date_label(datetime.fromtimestamp(last, timezone.utc)) if last is not None else "Never"
+    health = "".join(source_health(source, now) for source in sources)
+    return f"""
+<section id="sources" aria-labelledby="source-heading">
+  <div class="panel schedule">
+    <div class="toolbar">
+      <h2 id="source-heading">Source health</h2>
+      <form action="/refresh" method="post">{return_field(target)}<button>Refresh sources</button></form>
+    </div>
+    <dl>
+      <dt>Refresh cadence</dt><dd>Every 48 hours</dd>
+      <dt>Last refresh</dt><dd>{refreshed}</dd>
+      <dt>Next due</dt><dd>{schedule}</dd>
+    </dl>
+    <p class="meta">Sources with failed attempts keep their last successful snapshot.</p>
+    {f'<p class="error" role="status">{escape(error)}</p>' if error else ''}
+  </div>
+  <div class="source-grid">{health or '<p>No sources have reported yet.</p>'}</div>
+</section>"""
 
 
-def catalog_page(jobs, sources, resume, query):
-    now = time()
-    jobs = [job for job in jobs if job.get("expires_at", now + 1) > now]
+def listing_state(job, now):
+    expiry = job.get("expires_at")
+    if expiry is not None and expiry <= now:
+        return "expired"
+    return "stale" if job["stale"] else "current"
+
+
+def catalog_section(jobs, resume, path, query, now):
+    if path != "/saved":
+        jobs = [job for job in jobs if job.get("expires_at") is None or job["expires_at"] > now]
+    if path in EMPLOYMENT_VIEWS:
+        jobs = [job for job in jobs if job.get("employment") == EMPLOYMENT_VIEWS[path]]
+    elif path == "/jobs":
+        jobs = [job for job in jobs if job.get("employment") not in EMPLOYMENT_VIEWS.values()]
     selected = {key: query.get(key, [""])[0] for key in FILTERS}
     search = query.get("q", [""])[0]
     terms = search.casefold().split()
     options = {
-        key: sorted({str(job[key]) for job in jobs if job.get(key)})
+        key: {str(job[key]) for job in jobs if job.get(key)}
         for key in ("category", "eligibility", "employment")
     }
-    options.update(applied=["applied", "not-applied"], freshness=["current", "stale"])
+    statuses = {"current", "stale"}
+    if path == "/saved":
+        statuses.add("expired")
+    options.update(applied={"applied", "not-applied"}, freshness=statuses)
     controls = []
     for key, label in FILTERS.items():
+        values = options[key] | ({selected[key]} if selected[key] else set())
         choices = ['<option value="">Any</option>']
-        for value in options[key]:
+        for value in sorted(values):
             active = " selected" if value == selected[key] else ""
             choices.append(f'<option value="{escape(value)}"{active}>{escape(option_label(value))}</option>')
         controls.append(f'<label>{label}<select name="{key}">{"".join(choices)}</select></label>')
 
     results = []
-    for job in sorted(jobs, key=lambda item: (item["stale"], str(item.get("title", "")).casefold())):
-        fields = {
-            **job,
-            "applied": "applied" if job["applied"] else "not-applied",
-            "freshness": "stale" if job["stale"] else "current",
-        }
+    for job in jobs:
+        fields = {**job, "applied": "applied" if job["applied"] else "not-applied",
+                  "freshness": listing_state(job, now)}
         if any(value and fields.get(key) != value for key, value in selected.items()):
             continue
         searchable = " ".join(str(job.get(key, "")) for key in (
             "title", "company", "location", "description", "category", "eligibility", "employment"
         )).casefold()
         if all(term in searchable for term in terms):
-            results.append(listing(job, resume))
+            results.append((listing_key(job), job))
 
+    results.sort(key=lambda row: row[0], reverse=True)
+    filters = {key: value for key, value in {"q": search, **selected}.items() if value}
+    first = page_url(path, filters)
+    after = query.get("after", [""])[0]
+    target = first
+    if after:
+        cursor = json.loads(after)
+        if not isinstance(cursor, list) or len(cursor) != 2 or not all(isinstance(key, str) for key in cursor):
+            raise ValueError("Invalid listing cursor")
+        results = [(key, job) for key, job in results if key < tuple(cursor)]
+        target = page_url(path, {**filters, "after": after})
+    next_link = ""
+    if len(results) > PAGE_SIZE:
+        cursor = json.dumps(results[PAGE_SIZE - 1][0], separators=(",", ":"))
+        next_page = escape(page_url(path, {**filters, "after": cursor}))
+        next_link = f'<a class="button" id="load-more" href="{next_page}">Load more</a>'
+    cards = "".join(listing(job, resume, target, now) for _, job in results[:PAGE_SIZE])
+    previous = f'<a href="{escape(first)}">Back to first page</a>' if after else ""
+    return f"""
+<section class="panel" aria-label="Catalog filters">
+  <form class="filters" method="get" action="{path}">
+    <label class="search">Search listings<input type="search" name="q" value="{escape(search)}"></label>
+    {''.join(controls)}
+    <div class="actions"><button class="primary">Search</button><a href="{path}">Reset</a></div>
+  </form>
+</section>
+<section aria-labelledby="listings-heading">
+  <div class="toolbar"><h2 id="listings-heading">Listings</h2><p class="meta">Newest first</p></div>
+  <div id="listing-results">{cards}</div>
+  {'' if cards else '<p class="panel">No listings match this search.</p>'}
+  <div class="actions pagination">{previous}{next_link}</div>
+  <p id="page-status" role="status" tabindex="-1"></p>
+</section>
+<section class="panel" id="resume">
+  <h2>Resume</h2>
+  <form action="/resume" method="post">
+    {return_field(target)}
+    <label for="resume-text">Resume text</label>
+    <textarea id="resume-text" name="resume" rows="5" spellcheck="false">{escape(resume)}</textarea>
+    <p class="meta">Saved locally and used to assess listing fit. Save an empty field to clear it.</p>
+    <button class="primary">Save resume</button>
+  </form>
+</section>"""
+
+
+def workspace_page(path, jobs, resume, query, dashboard=None):
+    now = time()
+    title = VIEWS.get(path, "All listings")
+    nav = []
+    for route, name in VIEWS.items():
+        current = ' aria-current="page"' if path == route else ""
+        nav.append(f'<a href="{route}"{current}>{name}</a>')
     messages = {
         "complete": "Sources refreshed.",
         "errors": "Refresh finished with source errors. See source health.",
@@ -284,47 +473,32 @@ def catalog_page(jobs, sources, resume, query):
     }
     notice = messages.get(query.get("refresh", [""])[0])
     status = f'<p class="notice" role="status">{notice}</p>' if notice else ""
-    health = "".join(source_health(source) for source in sources)
-    health = f'<ul class="health">{health}</ul>' if health else "<p>No sources have reported yet.</p>"
-    healthy = sum(source["status"] == "ok" for source in sources)
+    heading = (f'<h1>{title}</h1><a href="#resume">Resume</a>' if path != "/sources" else f'<h1>{title}</h1>')
+    if path == "/":
+        heading = ""
+    catalog = catalog_section(jobs, resume, path, query, now) if path != "/sources" else ""
+    health = sources_section(*dashboard, path, now) if dashboard is not None else ""
+    brand = '<h1>Internship Finder</h1>' if path == "/" else '<a class="brand" href="/">Internship Finder</a>'
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Internship Finder</title><style>{CSS}</style></head>
-<body><main>
-<header>
-  <h1>Internship Finder</h1>
-  <nav aria-label="Page sections"><a href="#resume">Resume</a><a href="#sources">Source health</a></nav>
-</header>
-{status}
-<section class="panel" aria-label="Catalog filters">
-  <form class="filters" method="get" action="/">
-    <label class="search">Search listings<input type="search" name="q" value="{escape(search)}"></label>
-    {''.join(controls)}
-    <button class="primary">Search</button><a href="/">Reset</a>
-  </form>
-</section>
-<section aria-labelledby="listings-heading">
-  <h2 id="listings-heading">{len(results)} {'listing' if len(results) == 1 else 'listings'}</h2>
-  {''.join(results) or '<p class="meta">No listings match this search.</p>'}
-</section>
-<section class="panel" id="resume">
-  <h2>Resume</h2>
-  <form action="/resume" method="post">
-    <label for="resume-text">Resume text</label>
-    <textarea id="resume-text" name="resume" rows="7" spellcheck="false">{escape(resume)}</textarea>
-    <p class="meta">Saved locally and used to assess listing fit. Save an empty field to clear it.</p>
-    <button class="primary">Save resume</button>
-  </form>
-</section>
-<section class="panel" id="sources">
-  <div class="toolbar">
-    <h2>Source health</h2>
-    <form action="/refresh" method="post"><button>Refresh sources</button></form>
-  </div>
-  <p class="meta">{healthy} of {len(sources)} sources checked successfully in their latest attempt.</p>
-  {health}
-</section>
+<title>{title} | Internship Finder</title><link rel="stylesheet" href="/assets/workspace.css">
+<script defer src="/assets/workspace.js"></script></head>
+<body>
+<a class="skip button" href="#workspace">Skip to content</a>
+<header><div class="topbar">{brand}<nav aria-label="Workspace">{''.join(nav)}</nav></div></header>
+<main id="workspace" tabindex="-1">
+<div class="toolbar">{heading}</div>
+{status}{catalog}{health}
 </main></body></html>"""
+
+
+def form_destination(target):
+    parts = urlsplit(target)
+    if parts.path not in WORKSPACE_PATHS or parts.scheme or parts.netloc or not target.startswith("/"):
+        raise ValueError("Invalid return route")
+    query = parse_qs(parts.query, max_num_fields=32)
+    return page_url(parts.path, {key: values[0] for key, values in query.items()
+                                 if key in {*FILTERS, "q", "after"}})
 
 
 class CatalogHandler(BaseHTTPRequestHandler):
@@ -336,16 +510,16 @@ class CatalogHandler(BaseHTTPRequestHandler):
         # URLs can contain search terms. Keep request details out of logs.
         pass
 
-    def respond(self, status, body="", *, location=None, html=False):
+    def respond(self, status, body="", *, location=None, content_type="text/plain"):
         payload = body.encode("utf-8")
         self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8" if html else "text/plain; charset=utf-8")
+        self.send_header("Content-Type", f"{content_type}; charset=utf-8")
         self.send_header("Content-Length", str(len(payload)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; style-src 'unsafe-inline'; "
+                         "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; "
                          "form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
         if location:
             self.send_header("Location", location)
@@ -361,19 +535,31 @@ class CatalogHandler(BaseHTTPRequestHandler):
             self.respond(HTTPStatus.FORBIDDEN, "Invalid Host")
             return
         path, _, query = self.path.partition("?")
-        if path != "/":
+        assets = {
+            "/assets/workspace.css": ("workspace.css", "text/css"),
+            "/assets/workspace.js": ("workspace.js", "text/javascript"),
+        }
+        if path in assets:
+            filename, content_type = assets[path]
+            self.respond(HTTPStatus.OK, (ASSETS / filename).read_text(encoding="utf-8"),
+                         content_type=content_type)
+            return
+        if path not in WORKSPACE_PATHS:
             self.respond(HTTPStatus.NOT_FOUND, "Page not found")
             return
+        product = self.server.product
         try:
             parameters = parse_qs(query, max_num_fields=32)
+            with product.store() as store:
+                jobs = ([] if path == "/sources" else
+                        store.saved_jobs() if path == "/saved" else store.jobs())
+                dashboard = product.source_dashboard(store.sources()) if path in {"/", "/sources"} else None
+            resume = product.read_resume() if path != "/sources" else ""
+            page = workspace_page(path, jobs, resume, parameters, dashboard)
         except ValueError:
-            self.respond(HTTPStatus.BAD_REQUEST, "Invalid search")
+            self.respond(HTTPStatus.BAD_REQUEST, "Invalid search or page")
             return
-        product = self.server.product
-        with product.store() as store:
-            jobs, sources = store.jobs(), store.sources()
-        page = catalog_page(jobs, sources, product.read_resume(), parameters)
-        self.respond(HTTPStatus.OK, page, html=True)
+        self.respond(HTTPStatus.OK, page, content_type="text/html")
 
     def parse_form(self):
         lengths = self.headers.get_all("Content-Length", [])
@@ -397,24 +583,29 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 or self.headers.get_all("Origin", []) != [f"http://{self.headers['Host']}"]):
             self.respond(HTTPStatus.FORBIDDEN, "Invalid Host or Origin")
             return
-        if self.path not in {"/applied", "/resume", "/refresh"}:
+        if self.path not in {"/applied", "/save", "/resume", "/refresh"}:
             self.respond(HTTPStatus.NOT_FOUND, "Page not found")
             return
 
         product = self.server.product
-        location = "/"
         try:
             fields = self.parse_form()
-            if self.path == "/applied":
-                if fields["applied"] not in {"0", "1"}:
-                    raise ValueError("Invalid application status")
+            location = form_destination(fields.get("return_to", "/sources" if self.path == "/refresh" else "/"))
+            if self.path in {"/applied", "/save"}:
+                field = "applied" if self.path == "/applied" else "saved"
+                if fields[field] not in {"0", "1"}:
+                    raise ValueError("Invalid listing state")
+                value = fields[field] == "1"
                 with product.store() as store:
-                    store.set_applied(fields["url"], fields["applied"] == "1")
+                    update = store.set_applied if field == "applied" else store.set_saved
+                    update(fields["url"], value)
             elif self.path == "/resume":
                 product.save_resume(fields["resume"])
-                location = "/#resume"
+                location += "#resume"
             else:
-                location = f"/?refresh={refresh_safely(product, force=True)}#sources"
+                destination = "/" if location == "/" else "/sources"
+                outcome = refresh_safely(product, force=True)
+                location = page_url(destination, {"refresh": outcome}) + "#sources"
         except (KeyError, ValueError):
             self.respond(HTTPStatus.BAD_REQUEST, "Invalid form")
             return

@@ -1,0 +1,92 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: #0d1712;
+  color: #edf6ef;
+  --panel: #17271e;
+  --control: #101d16;
+  --border: #506c5a;
+  --muted: #becfc3;
+  --mint: #a6efba;
+  --amber: #ffdc9b;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { border-bottom: 1px solid var(--border); background: #122118; }
+main, .topbar { max-width: 70rem; margin: auto; padding-inline: clamp(1rem, 4vw, 2.5rem); }
+main { padding-block: 1.75rem 4rem; }
+.topbar, .toolbar, nav, .actions, .tags { display: flex; align-items: center; flex-wrap: wrap; }
+.topbar, .toolbar { justify-content: space-between; gap: .75rem 1.5rem; }
+.topbar { padding-block: .85rem; }
+nav { gap: .25rem; }
+nav a, .brand { font-weight: 650; text-decoration: none; }
+nav a { padding: .55rem .75rem; border-radius: .4rem; }
+nav a:hover, nav [aria-current] { background: #254535; color: var(--mint); }
+nav [aria-current] { text-decoration: underline; text-underline-offset: .3em; }
+.brand, header h1 { color: #edf6ef; font-size: 1.2rem; margin: 0; }
+h1 { font-size: clamp(2rem, 6vw, 3.25rem); letter-spacing: -.04em; }
+h1, h2, h3 { line-height: 1.2; margin: 0; overflow-wrap: anywhere; }
+h3 { font-size: 1.28rem; }
+a, summary { color: var(--mint); text-underline-offset: .16em; }
+summary { cursor: pointer; font-weight: 600; width: fit-content; }
+:focus-visible, main:focus-visible { outline: 3px solid var(--mint); outline-offset: 3px; }
+.skip { position: absolute; left: 1rem; top: .5rem; z-index: 1; transform: translateY(-200%); }
+.skip:focus { transform: translateY(0); }
+section { margin-block: 1.25rem 2rem; }
+.panel, article { background: var(--panel); border: 1px solid var(--border); border-radius: .8rem; padding: clamp(1rem, 3vw, 1.5rem); }
+.filters, .source-grid { display: grid; gap: .85rem; }
+.filters { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
+.filters .search { grid-column: span 2; }
+button, .button, input, select, textarea {
+  border: 1px solid var(--border);
+  border-radius: .45rem;
+  background: var(--control);
+  color: inherit;
+  font: inherit;
+  padding: .56rem .78rem;
+  min-height: 44px;
+}
+input, select, textarea { display: block; width: 100%; margin-top: .25rem; }
+textarea { resize: vertical; margin-top: .4rem; }
+#resume h2 { margin-bottom: .85rem; }
+button, .button { cursor: pointer; color: var(--mint); font-weight: 650; }
+.button { display: inline-flex; align-items: center; text-decoration: none; }
+button:hover, .button:hover { border-color: var(--mint); }
+.primary { background: var(--mint); color: #102018; border-color: var(--mint); }
+.primary:hover { background: #ccf9d7; }
+.actions, .tags { gap: .5rem; }
+.tags { margin-bottom: .7rem; }
+.tags span { border: 1px solid var(--border); border-radius: 1rem; font-size: .875rem; padding: .13rem .55rem; }
+.tags .type { background: #203c51; color: #d6edff; }
+.tags .eligibility { background: #353057; color: #f0e4ff; }
+.tags .current { background: #234733; color: var(--mint); }
+.tags .attention { background: #493823; color: var(--amber); }
+.meta { color: var(--muted); margin: .35rem 0 .7rem; overflow-wrap: anywhere; }
+.provenance { font-size: .875rem; margin: .8rem 0 0; }
+#listing-results { display: grid; gap: .8rem; }
+details { margin-top: .8rem; }
+.fit summary { color: #c4eddf; }
+dt { font-weight: 650; }
+dd { color: var(--muted); margin: 0 0 .55rem; }
+dd ul { margin: .25rem 0; padding-left: 1.3rem; }
+.evidence { margin: .25rem 0 .55rem; }
+.evidence, .description, .error { white-space: pre-wrap; overflow-wrap: anywhere; }
+.error { color: var(--amber); }
+.pagination { margin-top: .85rem; }
+.notice { border-left: 3px solid var(--mint); padding-left: .75rem; }
+.schedule { margin-bottom: 1rem; }
+.schedule dl, .source dl { display: grid; grid-template-columns: auto 1fr; gap: .4rem .85rem; }
+.schedule dd, .source dd { margin: 0; }
+.source-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
+
+@media (max-width: 42rem) {
+  .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  nav a { padding-inline: .45rem; }
+}
+@media (max-width: 24rem) {
+  .filters { grid-template-columns: minmax(0, 1fr); }
+  .filters .search { grid-column: auto; }
+  .schedule dl, .source dl { display: block; }
+  .schedule dd, .source dd { margin-bottom: .55rem; }
+}

@@ -1,7 +1,7 @@
 # Internship Finder
 
-A private local catalog for AI and cybersecurity internships and flexible work.
-Application tracking and resume data live outside the repository.
+A private local workspace for AI and cybersecurity jobs, internships, apprenticeships, and flexible work.
+Saved listings, application tracking, and resume data live outside the repository.
 
 ## Run locally
 
@@ -14,14 +14,32 @@ python -m internship_finder serve
 
 Open `http://127.0.0.1:8765` in your browser.
 Use `serve --port 9000` to choose another port.
+Choose **Jobs** for other employment types, **Internships** or **Apprenticeships** for dedicated listings, or **Saved** for your bookmarks.
+The home view combines all listing types.
 Search looks across listing titles, companies, locations, and descriptions.
 Use the category, eligibility, employment, application, and listing-status filters to narrow results.
-A stale listing is one that no longer appears in any of its sources' latest successful snapshots.
-Open a listing title to visit the original posting, or use **Mark applied** and **Undo applied** to update your local status.
+Listings sort newest first using the source publication date when available.
+When publication is unknown, the card labels its first-seen date separately.
+Dates with no supplied time zone use UTC for ordering and display their time zone as unspecified.
 
-Paste your resume into **Resume** and save it to see required and preferred matches, gaps, and uncertain criteria under **Fit details**.
+**Load more** retrieves up to 12 matching listings and keeps your search and filters.
+With JavaScript enabled, it appends the next page and moves keyboard focus to the first new listing.
+With JavaScript disabled, the same link opens a server-rendered next page.
+A stale listing is one that no longer appears in any of its sources' latest successful snapshots.
+Saved listings remain available after going stale or expiring.
+
+**Save listing** adds a local bookmark.
+**Apply on source** opens the employer or provider site, and **Mark applied** and **Undo applied** update your local application status independently.
+Paste your resume into **Resume** and save it to see required and preferred matches, gaps, uncertainty, and supporting excerpts under **Fit details**.
 Save an empty field to clear the resume.
-The application keeps resume text and application status on your machine.
+
+## Workspace design
+
+The workspace uses a dark-green background, lighter green panels, and mint links and focus rings.
+Listing cards carry text badges for employment type, eligibility, and state, with blue for type, lavender for eligibility, green for current or applied state, and amber for stale or expired listings.
+The Sources view uses amber badges for outages.
+Filters and source cards reflow on small screens, and navigation, actions, and expandable fit details use native links, forms, and disclosures.
+Figma handoff is pending an approved design file.
 
 ## Data and refresh
 
@@ -38,12 +56,14 @@ The server checks for a due refresh at startup and once a minute while running.
 It refreshes every 48 hours from the last completed refresh and catches up on startup if that time passed while the server was stopped.
 Use **Refresh sources** in the browser or the `refresh` command to run a refresh immediately and reset the 48-hour interval on completion.
 Browser, scheduled, and CLI refreshes share a lock when using the same data directory.
-The **Source health** section shows each attempted source's latest outcome, last attempt, last success, and any error.
+The **Sources** view shows the 48-hour cadence, last completed refresh, next due time, and each source's latest outcome, last attempt, last success, snapshot freshness, and listing count from its latest successful refresh.
+Configured sources awaiting their first attempt are identified explicitly.
 A source failure keeps its previous snapshot and allows other sources to refresh.
 A completed cycle with source errors still advances the schedule.
 The CLI returns a nonzero exit status if any source fails or if a forced refresh is already running.
 To refresh when the browser server is stopped, schedule `python -m internship_finder refresh --due` from the repository directory.
-Run it hourly from a user timer or cron. It uses the same persisted 48-hour interval and skips a refresh already in progress.
+Run it hourly from a user timer or cron.
+It uses the same persisted 48-hour interval and skips a refresh already in progress.
 
 ## Sources
 
@@ -69,7 +89,7 @@ The description is plain text, and multiple locations are joined with semicolons
   Request and feed parsing errors propagate to the caller.
 
 The filters select AI and machine learning or cybersecurity roles by title.
-The default employment filter keeps internships, part-time and contract roles.
+The bundled employment filter keeps internships, apprenticeships, part-time roles, and contract roles.
 The default geography filter keeps `worldwide`, `india`, `bengaluru-hybrid`, and `uncertain` listings.
 A bare remote label yields `uncertain` when there is no further geographic evidence.
 Add `restricted` to `filters.eligibility` to include listings with location constraints outside the target geography.
@@ -79,5 +99,11 @@ The source health view reports failures per source and keeps the previous succes
 
 Run the source tests with `python -m unittest discover -s tests -v`.
 Run the protected acceptance tests with `python -m unittest discover -s qa -v`.
-The optional Chromium trial uses Playwright in a separate verification environment.
+The workspace's desktop and mobile Chromium scenarios require Playwright, its Chromium browser, and a runtime that allows a local loopback server.
+
+```sh
+WORKSPACE_CHROMIUM=1 python -m unittest discover -s tests -p test_workspace.py -v
+```
+
+The protected Chromium trial also uses Playwright.
 After installing Playwright and its Chromium browser, run `python qa/browser_trial.py .`.

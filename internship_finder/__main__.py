@@ -1,4 +1,4 @@
-"""Run the local internship catalog or refresh its sources once."""
+"""Run the private jobs, internships and apprenticeships workspace or refresh its sources once."""
 
 import argparse
 import os
@@ -17,7 +17,7 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parent.parent / "sources.json",
                         help="path to the source configuration")
     commands = parser.add_subparsers(dest="command")
-    server = commands.add_parser("serve", help="start the loopback web application")
+    server = commands.add_parser("serve", help="start the local workspace on loopback")
     server.add_argument("--port", type=int, default=8765)
     refresh = commands.add_parser("refresh", help="refresh sources once and exit")
     refresh.add_argument("--due", action="store_true", help="skip if refreshed within the last 48 hours")
@@ -34,7 +34,7 @@ def main(argv=None):
             print({
                 "complete": "Sources refreshed.",
                 "current": "Sources are current.",
-                "errors": "Refresh finished with source errors. See source health in the web app.",
+                "errors": "Refresh finished with source errors. See the Sources view in the workspace.",
                 "busy": "A refresh is already running.",
                 "failed": "Refresh failed. See the error above.",
             }[outcome])
