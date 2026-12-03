@@ -1,0 +1,49 @@
+"""Run the local internship catalog or refresh its sources once."""
+
+import argparse
+import os
+from pathlib import Path
+
+from .web import Product, refresh_safely, serve
+
+
+def main(argv=None):
+    state_home = os.environ.get("XDG_STATE_HOME")
+    default_data = (Path(state_home) if state_home and Path(state_home).is_absolute()
+                    else Path.home() / ".local" / "state") / "internship-finder"
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=default_data, help="private local state directory")
+    parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parent.parent / "sources.json",
+                        help="path to the source configuration")
+    commands = parser.add_subparsers(dest="command")
+    server = commands.add_parser("serve", help="start the loopback web application")
+    server.add_argument("--port", type=int, default=8765)
+    commands.add_parser("refresh", help="refresh sources once and exit")
+    args = parser.parse_args(argv)
+    port = getattr(args, "port", 8765)
+    if not 0 <= port <= 65535:
+        parser.error("--port must be between 0 and 65535")
+
+    os.umask(0o077)
+    try:
+        product = Product(args.data_dir.expanduser(), args.config.expanduser())
+        if args.command == "refresh":
+            outcome = refresh_safely(product, force=True)
+            print({
+                "complete": "Sources refreshed.",
+                "errors": "Refresh finished with source errors. See source health in the web app.",
+                "busy": "A refresh is already running.",
+                "failed": "Refresh failed. See the error above.",
+            }[outcome])
+            return 0 if outcome == "complete" else 1
+        serve(product, port)
+    except KeyboardInterrupt:
+        return 130
+    except (OSError, ValueError) as error:
+        parser.exit(1, f"{parser.prog}: {error}\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
