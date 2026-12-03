@@ -102,6 +102,10 @@
     {"type": "ashby", "board": "altimate", "company": "Altimate.ai"},
     {"type": "ashby", "board": "ema", "company": "Ema"},
     {"type": "internscan", "company": "InternScan"},
+    {"type": "internscan", "company": "InternScan Global", "scope": "global"},
+    {"type": "unstop", "company": "Unstop"},
+    {"type": "simplify", "company": "SimplifyJobs"},
+    {"type": "vanshb03", "company": "vanshb03"},
     {"type": "atrisi", "company": "ATRISI"}
   ],
   "source_concurrency": 8

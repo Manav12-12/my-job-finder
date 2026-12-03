@@ -177,15 +177,92 @@ class SourcesTest(unittest.TestCase):
                 list(fetch(config))
 
     def test_himalayas_internship_pass_is_separate_from_job_keywords(self):
-        _, calls = self.fetch_rows(
-            "himalayas", [{"jobs": []}, {"jobs": []}],
+        posting = {
+            "title": TITLE, "guid": URL, "applicationLink": URL,
+            "employmentType": "Intern", "expiryDate": 4_000_000_000,
+            "locationRestrictions": [], "timezoneRestrictions": [],
+        }
+        page = {"jobs": [posting]}
+        empty = {"jobs": []}
+        jobs, calls = self.fetch_rows(
+            "himalayas", [page, empty, page, empty, *([empty] * 5)],
             queries=["machine learning"], internship_search=True,
         )
-        internship, keyword = [parse_qs(urlsplit(call.args[0].full_url).query) for call in calls]
-        self.assertEqual(internship["employment_type"], ["Intern"])
-        self.assertEqual(internship["sort"], ["recent"])
-        self.assertNotIn("q", internship)
+        self.assertEqual([job["url"] for job in jobs], [URL])
+        queries = [parse_qs(urlsplit(call.args[0].full_url).query) for call in calls]
+        recent, *targeted, keyword = [query for query in queries if query["page"] == ["1"]]
+        self.assertEqual(recent["employment_type"], ["Intern"])
+        self.assertEqual(recent["sort"], ["recent"])
+        self.assertNotIn("q", recent)
+        self.assertEqual([query["q"][0] for query in targeted],
+                         ["machine learning", "ai", "cybersecurity", "security", "research"])
+        self.assertTrue(all(query["employment_type"] == ["Intern"] for query in targeted))
         self.assertEqual(keyword["q"], ["machine learning"])
+        self.assertIn("Contractor", keyword["employment_type"][0])
+
+    def test_unstop_searches_and_normalizes_work_arrangements(self):
+        posting = {"title": TITLE, "organisation": {"name": "Example Labs"}}
+        rows = [
+            {**posting, "seo_url": URL, "jobDetail": {"type": "wfh"}},
+            {**posting, "title": "Cybersecurity Apprentice", "public_url": "/internships/hybrid",
+             "jobDetail": {"type": "hybrid", "locations": ["Bengaluru", {"name": "Mysuru"}]}},
+            {**posting, "title": "Hybrid Machine Learning Intern", "public_url": "internships/onsite",
+             "jobDetail": {"type": "office", "locations": ["Bengaluru"]}},
+        ]
+        payload = {"data": {"data": rows}}
+        jobs, calls = self.fetch_rows("unstop", [payload] * 5)
+        self.assertEqual(
+            [(job["company"], job["url"], job["location"], job["eligibility"], job["employment"])
+             for job in jobs],
+            [("Example Labs", URL, "Remote - India", "india", "internship"),
+             ("Example Labs", "https://unstop.com/internships/hybrid",
+              "Hybrid - Bengaluru, Mysuru, India", "bengaluru-hybrid", "apprenticeship")],
+        )
+        queries = [parse_qs(urlsplit(call.args[0].full_url).query) for call in calls]
+        self.assertEqual([query["searchTerm"][0] for query in queries],
+                         ["machine learning", "artificial intelligence", "cybersecurity",
+                          "data science", "deep learning"])
+        self.assertTrue(all(query["opportunity"] == ["internships"] and query["per_page"] == ["50"]
+                            for query in queries))
+        onsite, _ = self.fetch_rows("unstop", [payload] * 5, filters={"eligibility": ["india-onsite"]})
+        self.assertEqual([job["location"] for job in onsite], ["Onsite - Bengaluru, India"])
+
+    def test_github_feeds_keep_active_visible_rows_and_parse_epoch(self):
+        posting = {
+            "company_name": "Example Labs", "title": "Machine Learning Engineer", "url": URL,
+            "locations": ["Remote - India", "Bengaluru"], "date_posted": 1_735_776_000,
+            "active": True,
+        }
+        rows = [
+            {**posting, "is_visible": True},
+            {**posting, "url": URL + "/missing-visibility", "date_posted": 10**20},
+            {**posting, "url": URL + "/inactive", "active": False},
+            {**posting, "url": URL + "/hidden", "is_visible": False},
+            {**posting, "url": URL + "/truthy", "active": 1},
+            None,
+        ]
+        repositories = {
+            "simplify": "SimplifyJobs/Summer2027-Internships",
+            "vanshb03": "vanshb03/Summer2026-Internships",
+        }
+        for provider, repo in repositories.items():
+            with self.subTest(provider=provider):
+                jobs, calls = self.fetch_rows(provider, [rows])
+                self.assertEqual(calls[0].args[0].full_url,
+                                 f"https://raw.githubusercontent.com/{repo}/dev/.github/scripts/listings.json")
+                self.assertEqual([job["url"] for job in jobs], [URL, URL + "/missing-visibility"])
+                self.assertEqual([job["published_at"] for job in jobs], ["2025-01-02T00:00:00Z", None])
+                self.assertEqual(jobs[0]["company"], "Example Labs")
+                self.assertEqual(jobs[0]["location"], "Remote - India; Bengaluru")
+                self.assertEqual(jobs[0]["employment"], "internship")
+
+    def test_internscan_selects_feed_by_scope(self):
+        payload = {"jobs": [{"title": TITLE, "url": URL, "locations": ["Worldwide"]}]}
+        for options, path in (({}, "/in/api/active.json"), ({"scope": "global"}, "/api/active.json")):
+            with self.subTest(options=options):
+                jobs, calls = self.fetch_rows("internscan", [payload], **options)
+                self.assertEqual(calls[0].args[0].full_url, "https://internscan.vercel.app" + path)
+                self.assertEqual([job["eligibility"] for job in jobs], ["worldwide"])
 
     def test_recurring_office_days_are_hybrid_even_when_title_says_remote(self):
         description = "We require two days per week in our office in Bengaluru."

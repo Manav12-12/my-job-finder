@@ -19,12 +19,18 @@ ENDPOINTS = {
     "lever": "https://api.lever.co/v0/postings/{board}",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{board}",
 }
+GITHUB_INTERNSHIP_FEEDS = {
+    "simplify": "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json",
+    "vanshb03": "https://raw.githubusercontent.com/vanshb03/Summer2026-Internships/dev/.github/scripts/listings.json",
+}
 PUBLIC_FEEDS = {
+    **GITHUB_INTERNSHIP_FEEDS,
     "remotive": "https://remotive.com/api/remote-jobs",
     "jobicy": "https://jobicy.com/api/v2/remote-jobs?count=100",
     "himalayas": "https://himalayas.app/jobs/api/search",
     "weworkremotely": "https://weworkremotely.com/remote-jobs.rss",
     "internscan": "https://internscan.vercel.app/in/api/active.json",
+    "unstop": "https://unstop.com/api/public/opportunity/search-result",
     "atrisi": "https://atrisi.org/collaborate/ml-ai-intern",
 }
 DEFAULT_ELIGIBILITIES = {"worldwide", "india", "uncertain", "bengaluru-hybrid"}
@@ -212,6 +218,8 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         url = _text(source.get("url"))
     elif provider in PUBLIC_FEEDS:
         url = PUBLIC_FEEDS[provider]
+        if provider == "internscan" and source.get("scope") == "global":
+            url = "https://internscan.vercel.app/api/active.json"
     else:
         board = _text(source.get("board"))
         if not re.fullmatch(r"[\w-]+", board, re.ASCII):
@@ -231,13 +239,24 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
                 break
         return
 
+    if provider == "unstop":
+        for term in ("machine learning", "artificial intelligence", "cybersecurity", "data science", "deep learning"):
+            query = urlencode({"opportunity": "internships", "per_page": 50, "searchTerm": term})
+            payload = json.loads(_read(f"{url}?{query}", timeout, max_bytes))
+            rows = _object(_object(payload).get("data")).get("data")
+            if not isinstance(rows, list):
+                raise ValueError("Expected a list of Unstop postings")
+            yield from rows
+        return
+
     if provider == "himalayas":
         queries = source.get("queries", ["machine learning", "cybersecurity", "ai research", "agentic ai"])
         if not isinstance(queries, list) or not queries or any(not _text(term) for term in queries):
             raise ValueError("Himalayas queries must be a nonempty list of search terms")
         searches = [(term, "Intern,Part Time,Contractor,Temporary") for term in dict.fromkeys(queries)]
         if source.get("internship_search") is True:
-            searches.insert(0, ("", "Intern"))
+            internship_terms = ("", "machine learning", "ai", "cybersecurity", "security", "research")
+            searches = [(term, "Intern") for term in internship_terms] + searches
         for term, employment in searches:
             for page in range(1, max_pages + 1):
                 params = {
@@ -274,7 +293,10 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         yield from _rss_rows(body, url)
         return
     payload = json.loads(body)
-    rows = payload if provider == "json" and isinstance(payload, list) else _object(payload).get("jobs")
+    if provider in GITHUB_INTERNSHIP_FEEDS or (provider == "json" and isinstance(payload, list)):
+        rows = payload
+    else:
+        rows = _object(payload).get("jobs")
     if not isinstance(rows, list):
         raise ValueError(f"Expected a list of {provider} postings")
     yield from rows
@@ -307,6 +329,14 @@ def _address(value):
 
 
 def _published_at(row, provider):
+    if provider in GITHUB_INTERNSHIP_FEEDS:
+        epoch = row.get("date_posted")
+        if type(epoch) in (int, float):
+            try:
+                return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
+            except (ValueError, OverflowError, OSError):
+                pass
+        return None
     if provider == "rss":
         value = row.get("pubDate") or row.get("published")
     else:
@@ -334,6 +364,29 @@ def _published_at(row, provider):
 
 def _provider_fields(row, provider):
     """Map provider fields to import fields before applying shared normalization."""
+    if provider in GITHUB_INTERNSHIP_FEEDS:
+        return {
+            "company": row.get("company_name"), "title": row.get("title"), "url": row.get("url"),
+            "locations": row.get("locations"), "employment": "internship",
+        }
+    if provider == "unstop":
+        detail = _object(row.get("jobDetail"))
+        mode = _text(detail.get("type")).casefold()
+        workplace = {"wfh": "Remote", "hybrid": "Hybrid"}.get(mode, "Onsite")
+        cities = detail.get("locations") or row.get("locations")
+        if isinstance(cities, str):
+            cities = [cities]
+        places = [] if mode == "wfh" else list(filter(None, map(_location, _array(cities))))
+        if not any(re.search(r"\bIndia$", place, re.I) for place in places):
+            places.append("India")
+        url = _text(row.get("seo_url"))
+        public_url = _text(row.get("public_url"))
+        if not _http_url(url) and public_url:
+            url = "https://unstop.com/" + public_url.lstrip("/")
+        return {
+            "company": _object(row.get("organisation")).get("name"), "title": row.get("title"),
+            "url": url, "location": f"{workplace} - {', '.join(places)}", "employment": "internship",
+        }
     if provider == "internscan":
         return {**row, "employment": "internship", "locations": _array(row.get("locations"))}
     if provider == "atrisi":
@@ -483,6 +536,10 @@ def _eligibility(location, workplace, title, description, explicit, country):
 def _normalize(row, source, provider):
     if not isinstance(row, dict) or (provider == "ashby" and row.get("isListed") is False):
         return None
+    if provider in GITHUB_INTERNSHIP_FEEDS and (
+        row.get("active") is not True or row.get("is_visible") is False
+    ):
+        return None
     fields = _provider_fields(row, provider)
     title = _text(fields.get("title"))
     url = _text(fields.get("url") or fields.get("link"))
@@ -508,7 +565,7 @@ def _normalize(row, source, provider):
     locations = [_location(fields.get("location")), *map(_location, _array(fields.get("locations")))]
     location = "; ".join(dict.fromkeys(filter(None, locations)))
     eligibility = _eligibility(
-        location, _text(fields.get("workplace")), title, description,
+        location, _text(fields.get("workplace")), "" if provider == "unstop" else title, description,
         _text(fields.get("eligibility")), _text(fields.get("country")),
     )
     job = {
@@ -561,8 +618,16 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
         provider = source.get("type")
         if provider not in {*ENDPOINTS, *PUBLIC_FEEDS, "json", "rss"}:
             raise ValueError(f"Unsupported source type: {provider!r}")
+        deduplicate = provider == "unstop" or (
+            provider == "himalayas" and source.get("internship_search") is True
+        )
+        seen_urls = set()
         for row in _rows(source, provider, timeout, max_bytes, page_size, max_pages):
             job = _normalize(row, source, provider)
             if (job and job["eligibility"] in eligibility and job["employment"] in employment
                     and job["category"] in categories):
+                if deduplicate:
+                    if job["url"] in seen_urls:
+                        continue
+                    seen_urls.add(job["url"])
                 yield job
