@@ -6,10 +6,29 @@ pipelines:
         argv: [python, -m, compileall, -q, internship_finder]
   full:
     requirements: qa/requirements.yaml
+    capabilities:
+      browser:
+        required: true
+      end-to-end:
+        required: true
     jobs:
       contract:
         argv: [python, -m, unittest, discover, -s, qa, -v]
         failure_codes: [1]
+        categories: [contract, integration]
       source-fixtures:
         argv: [python, -m, unittest, discover, -s, tests, -v]
         failure_codes: [1]
+        categories: [unit]
+      browser:
+        argv: [pytest, -p, no:cacheprovider, -o, cache_dir=/tmp/pytest-cache, -v, --junitxml=/amegar-artifacts/browser-junit.xml, qa/browser_gate.py]
+        failure_codes: [1, 5]
+        required_tools: [pytest]
+        categories: [browser, end-to-end]
+        artifacts: [browser-junit.xml]
+        junit_report: browser-junit.xml
+        timeout: 180
+        resources:
+          memory_mib: 2048
+          scratch_mib: 1024
+          pids: 256

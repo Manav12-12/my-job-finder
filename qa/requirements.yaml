@@ -2,13 +2,16 @@ version: 1
 requirements:
   TRACKING:
     specification: A private SQLite catalog retains application status after a refresh of the same listing.
-    checks: [contract]
+    checks: [contract, browser]
   FIT:
     specification: Resume matching distinguishes supported skills from missing skills and uncertain requirements.
-    checks: [contract]
+    checks: [contract, browser]
   LOCAL-WRITES:
     specification: Same-origin browser forms can update private application state while cross-origin writes are rejected.
-    checks: [contract]
+    checks: [contract, browser]
+  BROWSER-JOURNEY:
+    specification: End-to-end Chromium user journeys verify mobile layout, search/reset, resume fit, application persistence across refresh and restart, and cross-origin rejection.
+    checks: [browser]
   SOURCE-ELIGIBILITY:
     specification: Source imports distinguish explicit worldwide and India remote eligibility, Bengaluru hybrid, and remote roles with uncertain geography.
     checks: [source-fixtures]
