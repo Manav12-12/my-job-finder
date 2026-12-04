@@ -1,0 +1,732 @@
+"""Experience-level classification, pay extraction, and deterministic catalog sorting."""
+
+import json
+import re
+from datetime import timezone
+
+
+EXPERIENCE_FILTER_OPTIONS = (
+    "entry-level",
+    "non-entry",
+    "mid-level",
+    "senior",
+    "unspecified",
+)
+
+PAY_FILTER_OPTIONS = (
+    "paid",
+    "unpaid",
+    "unspecified",
+)
+
+SORT_OPTIONS = {
+    "newest": "Newest first",
+    "oldest": "Oldest first",
+    "source": "Source (A-Z)",
+    "source-desc": "Source (Z-A)",
+    "pay-desc": "Pay (highest first)",
+    "experience": "Experience (entry level first)",
+    "experience-desc": "Experience (senior first)",
+}
+
+_EXPLICIT_EXPERIENCE = {"entry-level", "mid-level", "senior"}
+_INTERNSHIP_TYPES = {"internship", "apprenticeship"}
+_EXPERIENCE_RANK = {"entry-level": 1, "mid-level": 2, "senior": 3}
+
+_TITLE_INTERN = re.compile(r"\b(?:intern(?:ship|s)?|apprentice(?:ship|s)?)\b")
+_TITLE_STRONG_ENTRY = re.compile(
+    r"\b(?:entry[\s-]level|junior|jr|new[\s-]grad(?:uate)?s?|freshers?|early[\s-]career)\b"
+)
+_TITLE_SENIOR_CORE = re.compile(
+    r"\b(?:senior|sr|staff|principal|lead|director|head\s+of|architect)\b"
+)
+_TITLE_MID = re.compile(r"\b(?:mid[\s-]?level|intermediate)\b")
+_TITLE_MANAGER = re.compile(r"\bmanager\b")
+_TITLE_WEAK_ENTRY = re.compile(r"\b(?:associate|graduate)\b")
+
+_YEARS_EXPR = re.compile(
+    r"(?:"
+    r"\b(?P<up_to>up\s+to|less\s+than|under)\s+(?P<up_high>\d{1,2})\s*(?:years?|yrs?)\b"
+    r"|"
+    r"\b(?P<r_low>\d{1,2})\s*(?:[-–—]|to)\s*(?P<r_high>\d{1,2})(?P<r_plus>\+)?\s*(?:years?|yrs?)\b"
+    r"|"
+    r"(?:(?P<s_prefix>\b(?:at\s+least|minimum(?:\s+of)?|min\.?|over|more\s+than)\s+))?"
+    r"\b(?P<s_low>\d{1,2})(?P<s_plus>\+)?\s*(?:years?|yrs?)\b"
+    r")"
+)
+_YEARS_NON_EXP_AFTER = re.compile(
+    r"^\s*(?:ago|old|degree|bachelor|master|ph\.?d|diploma|program|course|"
+    r"contract|warranty|lease|history|anniversary|of\s+(?:company\s+)?history|"
+    r"in\s+business|serving|ahead|roadmap|plan|horizon|vesting|cliff|schedule|term)\b"
+)
+_YEARS_NON_EXP_BEFORE = re.compile(
+    r"\b(?:founded|established|over\s+the\s+(?:past|last|next)|"
+    r"for\s+the\s+(?:past|last|next)|past|last|next|every|within)\s+$"
+)
+_YEARS_EXP_AFTER = re.compile(
+    r"\b(?:experience|exp|working|building|developing|designing|hands[\s-]on|"
+    r"in\s+(?:software|engineering|development|data|ml|ai|python|backend|frontend|"
+    r"full[\s-]?stack|devops|cloud|product|design|industry|production|a\s+similar|the\s+field))\b"
+)
+_YEARS_EXP_BEFORE = re.compile(
+    r"\b(?:experience|exp|requires?|requiring|must\s+have|with|minimum(?:\s+of)?|"
+    r"at\s+least|have|having|seeking|looking\s+for|qualifications?|requirements?)\b"
+)
+
+_DESC_ENTRY = re.compile(
+    r"\b(?:entry[\s-]?level|junior[\s-]level|"
+    r"junior\s+(?:role|position|engineer|developer|analyst|scientist|designer)|"
+    r"new[\s-]grad(?:uate)?s?|recent\s+graduates?|early[\s-]career|freshers?|"
+    r"no\s+(?:prior\s+)?experience\s+(?:required|needed|necessary)|"
+    r"internship|apprenticeship)\b"
+)
+_PRIOR_PREFIX = re.compile(r"\b(?:prior|previous|past|former)\s+$")
+_DESC_MID = re.compile(
+    r"\b(?:mid[\s-]?level|"
+    r"intermediate(?:\s+(?:level|role|position|engineer|developer|analyst|scientist))?|"
+    r"mid[\s-]career)\b"
+)
+_DESC_SENIOR = re.compile(
+    r"\b(?:(?:senior|sr\.?|staff|principal|lead)[\s-]level|"
+    r"(?:senior|staff|principal)\s+(?:role|position|engineer|developer|scientist|analyst|architect|designer))\b"
+)
+_MENTORING_PREFIX = re.compile(
+    r"\b(?:with|by|to|from|under|alongside|mentored\s+by|reporting\s+to|"
+    r"report\s+to|collaborat\w+\s+with)\s+(?:a|an|our|the|other)?\s*$"
+)
+
+# Pay classification patterns
+_CURRENCY_TO_USD = {
+    "USD": 1.0,
+    "INR": 1.0 / 85.0,
+    "EUR": 1.08,
+    "GBP": 1.27,
+}
+_CURRENCY_SYMBOL = {
+    "USD": "$",
+    "INR": "₹",
+    "EUR": "€",
+    "GBP": "£",
+}
+_PERIOD_MULTIPLIER = {
+    "hourly": 2080,
+    "daily": 260,
+    "weekly": 52,
+    "monthly": 12,
+    "annual": 1,
+}
+_PERIOD_SUFFIX = {
+    "hourly": "/hr",
+    "daily": "/day",
+    "weekly": "/wk",
+    "monthly": "/mo",
+    "annual": "/yr",
+}
+
+_NUMBER = r"\d+(?:,\d{2,3})*(?:\.\d+)?"
+_NO_BIG_SCALE = r"(?!\s*(?:m\b|mn\b|mm\b|b\b|bn\b|million\b|billion\b|trillion\b|%))"
+_PERIOD_PART = (
+    r"(?:"
+    r"/\s*(?P<p_slash>hr|hour|h|day|wk|week|mo|mth|month|yr|year|annum)\b"
+    r"|\s+(?:per|an?)\s+(?P<p_per>hr|hour|day|wk|week|mo|mth|month|yr|year|annum)\b"
+    r"|\s+(?P<p_word>hourly|daily|weekly|monthly|annually|yearly|p\.?m\.?|p\.?a\.?)(?!\w)"
+    r")"
+)
+
+_LPA_RE = re.compile(
+    r"(?:(?:₹|\brs\.?|\binr)\s*)?"
+    r"(?P<low>\d+(?:\.\d+)?)"
+    r"(?:\s*(?:[-–—]|to)\s*(?:(?:₹|\brs\.?|\binr)\s*)?(?P<high>\d+(?:\.\d+)?))?"
+    r"\s*(?:lpa\b|(?:lakhs?|lacs?)\s*(?:per\s+annum|/\s*(?:yr|year|annum)|p\.?a\.?(?!\w)|pa\b))",
+    re.IGNORECASE,
+)
+
+_PREFIX_CUR = r"(?:us\$|\$|₹|\brs\.|\brs(?=\s)|\binr\b|\busd\b|€|\beur\b|£|\bgbp\b)"
+_PREFIX_PAY_RE = re.compile(
+    rf"(?P<cur>{_PREFIX_CUR})\s*"
+    rf"(?P<low>{_NUMBER})(?P<k1>k\b)?{_NO_BIG_SCALE}"
+    rf"(?:\s*(?:[-–—]|to)\s*(?:(?P<cur2>{_PREFIX_CUR})\s*)?"
+    rf"(?P<high>{_NUMBER})(?P<k2>k\b)?{_NO_BIG_SCALE})?"
+    rf"(?P<period>{_PERIOD_PART})?",
+    re.IGNORECASE,
+)
+
+_SUFFIX_PAY_RE = re.compile(
+    rf"\b(?P<low>{_NUMBER})(?P<k1>k)?{_NO_BIG_SCALE}"
+    rf"(?:\s*(?:[-–—]|to)\s*(?P<high>{_NUMBER})(?P<k2>k)?{_NO_BIG_SCALE})?"
+    rf"\s*(?P<cur>usd|inr|eur|gbp)\b"
+    rf"(?P<period>{_PERIOD_PART})?",
+    re.IGNORECASE,
+)
+
+_NON_PAY_CONTEXT = re.compile(
+    r"\b(?:raised|funding|series\s+[a-f]|valuation|valued\s+at|revenue|arr|gmv|aum|"
+    r"market\s+cap|invested|investment|seed\s+round|budget|prize|prizes|gift\s+card|"
+    r"customers|users|downloads)\b",
+    re.IGNORECASE,
+)
+_PERK_CONTEXT = re.compile(
+    r"\b(?:learning|education|wellness|equipment|home[\s-]office|wfh|commuter|"
+    r"travel|meal|food|relocation|moving|phone|internet|sign[\s-]on|signing|referral)\s+"
+    r"(?:stipend|bonus|allowance|reimbursement|credit|budget)\b|"
+    r"\b(?:relocation|sign[\s-]on|signing|referral)\s+bonus\b",
+    re.IGNORECASE,
+)
+_PAY_CONTEXT = re.compile(
+    r"\b(?:salary|pay|stipend|compensation|wage|rate|ctc|package|ote|remuneration|base)\b",
+    re.IGNORECASE,
+)
+_STIPEND_WORD = re.compile(r"\bstipend\b", re.IGNORECASE)
+_HOURLY_CTX = re.compile(r"\b(?:hourly|per\s+hour)\b|/\s*hr\b", re.IGNORECASE)
+_MONTHLY_CTX = re.compile(r"\b(?:monthly|per\s+month)\b|/\s*mo\b", re.IGNORECASE)
+_ANNUAL_CTX = re.compile(r"\b(?:annual|annually|yearly|per\s+year|per\s+annum)\b|/\s*yr\b", re.IGNORECASE)
+
+_UNPAID_CORE_RE = re.compile(
+    r"\b(?:unpaid|non[\s-]paid|no\s+stipend|without\s+pay|uncompensated|zero\s+stipend)\b",
+    re.IGNORECASE,
+)
+_UNPAID_LEAVE_AFTER = re.compile(
+    r"^\s*(?:leave|time\s+off|vacation|sabbatical|breaks?|holidays?|parental|medical|family|furlough)\b",
+    re.IGNORECASE,
+)
+_VOLUNTEER_RE = re.compile(r"\bvolunteer\b", re.IGNORECASE)
+_VOLUNTEER_BENEFIT_AFTER = re.compile(
+    r"^\s*(?:time|days?|hours?|leave|pto|vto|matching|grants?|program)\b",
+    re.IGNORECASE,
+)
+_NEGATED_PREFIX = re.compile(r"\b(?:not(?:\s+an?)?|never|no)\s+$", re.IGNORECASE)
+
+_PAID_MENTION_RE = re.compile(
+    r"(?<!non-)(?<!non )\bpaid\b|"
+    r"\b(?:salary|stipend|compensation|remuneration)\b",
+    re.IGNORECASE,
+)
+_PAID_FALSE_CONTEXT = re.compile(
+    r"\b(?:workers['’]?\s+compensation|unemployment\s+compensation)\b",
+    re.IGNORECASE,
+)
+_PTO_RE = re.compile(
+    r"\bpaid\s+(?:time\s+off|leave|vacation|holidays?|sick|parental|family|"
+    r"volunteer|relocation|travel|meals?|expenses|lunch|parking|gym|tuition|"
+    r"housing|flights?|commute|insurance|benefits)\b",
+    re.IGNORECASE,
+)
+
+
+def _text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _clause_around(text, start, end, back=60, forward=70):
+    left = max(0, start - back)
+    right = min(len(text), end + forward)
+    before = text[left:start]
+    after = text[end:right]
+    for sep in ("\n", ".", ";"):
+        idx = before.rfind(sep)
+        if idx != -1:
+            before = before[idx + 1:]
+        idx = after.find(sep)
+        if idx != -1:
+            after = after[:idx]
+    return before, after
+
+
+def _classify_years_in_description(description):
+    text = description.lower()
+    best = None
+    best_rank = 0
+    for match in _YEARS_EXPR.finditer(text):
+        before, after = _clause_around(text, match.start(), match.end())
+        if _YEARS_NON_EXP_AFTER.search(after) or _YEARS_NON_EXP_BEFORE.search(before):
+            continue
+
+        has_exp_context = bool(_YEARS_EXP_AFTER.search(after) or _YEARS_EXP_BEFORE.search(before))
+        level = None
+
+        if match.group("up_to"):
+            high = int(match.group("up_high"))
+            if high > 40 or not has_exp_context:
+                continue
+            if high <= 2:
+                level = "entry-level"
+            elif high <= 4:
+                level = "mid-level"
+            else:
+                level = "senior"
+        elif match.group("r_low") is not None:
+            low = int(match.group("r_low"))
+            high = int(match.group("r_high"))
+            if low > high or high > 40:
+                continue
+            if low >= 5:
+                level = "senior"
+            elif low == 0 or (low == 1 and high <= 2):
+                level = "entry-level"
+            else:
+                level = "mid-level"
+        else:
+            low = int(match.group("s_low"))
+            has_plus = bool(match.group("s_plus"))
+            has_prefix = bool(match.group("s_prefix"))
+            if low > 40:
+                continue
+            if not (has_plus or (has_exp_context and (has_prefix or "experience" in after or "exp" in after or "experience" in before))):
+                continue
+            if low >= 5:
+                level = "senior"
+            elif low >= 3:
+                level = "mid-level"
+            elif low == 2:
+                level = "mid-level" if (has_plus or has_prefix) else "entry-level"
+            else:
+                level = "entry-level"
+
+        if level and _EXPERIENCE_RANK[level] > best_rank:
+            best = level
+            best_rank = _EXPERIENCE_RANK[level]
+    return best
+
+
+def _classify_keywords_in_description(description):
+    text = description.lower()
+    for match in _DESC_SENIOR.finditer(text):
+        before, _ = _clause_around(text, match.start(), match.end(), back=40, forward=0)
+        if not _MENTORING_PREFIX.search(before):
+            return "senior"
+    if _DESC_MID.search(text):
+        return "mid-level"
+    for match in _DESC_ENTRY.finditer(text):
+        before, _ = _clause_around(text, match.start(), match.end(), back=25, forward=0)
+        if match.group(0) in ("internship", "apprenticeship") and _PRIOR_PREFIX.search(before):
+            continue
+        return "entry-level"
+    return None
+
+
+def experience_level(job):
+    """Classify a listing into entry-level, mid-level, senior, or unspecified."""
+    if not isinstance(job, dict):
+        return "unspecified"
+
+    for field in ("experience", "experience_level"):
+        raw = _text(job.get(field)).lower().replace("_", "-")
+        if raw in _EXPLICIT_EXPERIENCE:
+            return raw
+
+    employment = _text(job.get("employment")).lower()
+    if employment in _INTERNSHIP_TYPES:
+        return "entry-level"
+
+    title = _text(job.get("title")).lower()
+    if title:
+        if _TITLE_INTERN.search(title) or _TITLE_STRONG_ENTRY.search(title):
+            return "entry-level"
+        if _TITLE_SENIOR_CORE.search(title):
+            return "senior"
+        if _TITLE_MID.search(title):
+            return "mid-level"
+        if _TITLE_MANAGER.search(title):
+            return "senior"
+        if _TITLE_WEAK_ENTRY.search(title):
+            return "entry-level"
+
+    description = _text(job.get("description"))
+    if description:
+        by_years = _classify_years_in_description(description)
+        if by_years:
+            return by_years
+        by_keywords = _classify_keywords_in_description(description)
+        if by_keywords:
+            return by_keywords
+
+    return "unspecified"
+
+
+def matches_experience(job, selected):
+    """Return whether a listing matches the chosen experience filter."""
+    if not selected:
+        return True
+    level = experience_level(job)
+    if selected == "non-entry":
+        return level != "entry-level"
+    return level == selected
+
+
+def _normalize_currency(token):
+    cleaned = token.strip().lower().rstrip(".")
+    if cleaned in ("$", "us$", "usd"):
+        return "USD"
+    if cleaned in ("₹", "rs", "inr"):
+        return "INR"
+    if cleaned in ("€", "eur"):
+        return "EUR"
+    if cleaned in ("£", "gbp"):
+        return "GBP"
+    return None
+
+
+def _normalize_period(match):
+    token = (
+        match.group("p_slash")
+        or match.group("p_per")
+        or match.group("p_word")
+        or ""
+    ).lower().replace(".", "")
+    if not token:
+        return None
+    if token in ("hr", "hour", "h", "hourly"):
+        return "hourly"
+    if token in ("day", "daily"):
+        return "daily"
+    if token in ("wk", "week", "weekly"):
+        return "weekly"
+    if token in ("mo", "mth", "month", "monthly", "pm"):
+        return "monthly"
+    if token in ("yr", "year", "annum", "annually", "yearly", "pa"):
+        return "annual"
+    return None
+
+
+def _parse_number(raw):
+    return float(raw.replace(",", ""))
+
+
+def _format_scalar(value):
+    if value == int(value):
+        return str(int(value))
+    return f"{value:.1f}".rstrip("0").rstrip(".")
+
+
+def _format_money(value, currency, period):
+    symbol = _CURRENCY_SYMBOL[currency]
+    if period == "annual" and currency in ("USD", "EUR", "GBP") and value >= 1000:
+        if value % 1000 == 0:
+            return f"{symbol}{int(value // 1000)}k"
+        if value % 100 == 0:
+            return f"{symbol}{value / 1000:.1f}k"
+        return f"{symbol}{value:,.0f}"
+    if value == int(value):
+        return f"{symbol}{int(value):,}"
+    return f"{symbol}{value:,.2f}"
+
+
+def _format_pay_label(low, high, currency, period):
+    suffix = _PERIOD_SUFFIX[period]
+    if high is not None:
+        return f"{_format_money(low, currency, period)}-{_format_money(high, currency, period)}{suffix}"
+    return f"{_format_money(low, currency, period)}{suffix}"
+
+
+def _has_unpaid_signal(text):
+    for match in _UNPAID_CORE_RE.finditer(text):
+        before, after = _clause_around(text, match.start(), match.end(), back=25, forward=30)
+        if _NEGATED_PREFIX.search(before):
+            continue
+        if match.group(0).lower().replace("-", " ") in ("unpaid", "non paid") and _UNPAID_LEAVE_AFTER.search(after):
+            continue
+        return True
+    for match in _VOLUNTEER_RE.finditer(text):
+        before, after = _clause_around(text, match.start(), match.end(), back=25, forward=30)
+        if _NEGATED_PREFIX.search(before):
+            continue
+        if _VOLUNTEER_BENEFIT_AFTER.search(after):
+            continue
+        if re.search(r"\bpaid\s+$", before, re.IGNORECASE):
+            continue
+        return True
+    return False
+
+
+def _has_paid_mention(text):
+    cleaned = _PTO_RE.sub(" ", text)
+    cleaned = _PERK_CONTEXT.sub(" ", cleaned)
+    cleaned = _PAID_FALSE_CONTEXT.sub(" ", cleaned)
+    for match in _PAID_MENTION_RE.finditer(cleaned):
+        before, _ = _clause_around(cleaned, match.start(), match.end(), back=20, forward=0)
+        if _NEGATED_PREFIX.search(before):
+            continue
+        return True
+    return False
+
+
+def _extract_numeric_pay(text, *, from_dedicated_field=False):
+    candidates = []
+
+    for match in _LPA_RE.finditer(text):
+        low = float(match.group("low"))
+        high = float(match.group("high")) if match.group("high") else None
+        if low <= 0 or low > 500:
+            continue
+        if high is not None and (high < low or high > 500):
+            high = None
+        mid = (low + high) / 2.0 if high is not None else low
+        usd_annual = int(round(mid * 100_000 / 85.0))
+        label = (
+            f"₹{_format_scalar(low)}-{_format_scalar(high)} LPA"
+            if high is not None
+            else f"₹{_format_scalar(low)} LPA"
+        )
+        priority = 4 if from_dedicated_field else 3
+        candidates.append((priority, match.start(), usd_annual, label))
+
+    for regex in (_PREFIX_PAY_RE, _SUFFIX_PAY_RE):
+        for match in regex.finditer(text):
+            cur = _normalize_currency(match.group("cur"))
+            if cur is None:
+                continue
+            before, after = _clause_around(text, match.start(), match.end(), back=50, forward=50)
+            clause = f"{before} {match.group(0)} {after}"
+            if not from_dedicated_field:
+                if _PERK_CONTEXT.search(clause) and not re.search(
+                    r"\b(?:base\s+salary|salary|hourly|per\s+year|/yr|annual)\b", clause, re.IGNORECASE
+                ):
+                    continue
+                if _NON_PAY_CONTEXT.search(clause) and not _PAY_CONTEXT.search(clause) and not match.group("period"):
+                    continue
+
+            low = _parse_number(match.group("low"))
+            k1 = bool(match.group("k1"))
+            high_raw = match.group("high")
+            k2 = bool(match.group("k2")) if high_raw else False
+            high = _parse_number(high_raw) if high_raw else None
+
+            if k1:
+                low *= 1000.0
+            if high is not None:
+                if k2:
+                    high *= 1000.0
+                    if not k1 and low < 1000:
+                        low *= 1000.0
+                if high < low:
+                    high = None
+                    k2 = False
+
+            if low == 0 and (high is None or high == 0):
+                return {"status": "unpaid", "amount": 0, "label": "Unpaid"}
+
+            period = _normalize_period(match) if match.group("period") else None
+            has_k = k1 or k2
+            ref = high if high is not None else low
+
+            if period is None:
+                if _HOURLY_CTX.search(clause):
+                    period = "hourly"
+                elif _MONTHLY_CTX.search(clause):
+                    period = "monthly"
+                elif _ANNUAL_CTX.search(clause):
+                    period = "annual"
+                elif cur == "INR":
+                    if ref >= 200_000:
+                        period = "annual"
+                    elif ref >= 1_000:
+                        period = "monthly"
+                    else:
+                        continue
+                else:
+                    if ref >= 15_000:
+                        period = "annual"
+                    elif 200 <= ref < 15_000 and (from_dedicated_field or _STIPEND_WORD.search(clause) or _PAY_CONTEXT.search(clause)):
+                        period = "monthly"
+                    elif 5 <= ref < 200 and (from_dedicated_field or _PAY_CONTEXT.search(clause)):
+                        period = "hourly"
+                    elif has_k and ref >= 1_000 and from_dedicated_field:
+                        period = "annual"
+                    else:
+                        continue
+
+            mid = (low + high) / 2.0 if high is not None else low
+            usd_annual = int(round(mid * _PERIOD_MULTIPLIER[period] * _CURRENCY_TO_USD[cur]))
+            if usd_annual <= 0 or usd_annual > 5_000_000:
+                continue
+
+            label = _format_pay_label(low, high, cur, period)
+            priority = 4 if from_dedicated_field else (
+                3 if _PAY_CONTEXT.search(clause) and match.group("period")
+                else 2 if (_PAY_CONTEXT.search(clause) or match.group("period"))
+                else 1
+            )
+            candidates.append((priority, match.start(), usd_annual, label))
+
+    if not candidates:
+        return None
+    candidates.sort(key=lambda item: (-item[0], item[1]))
+    _, _, usd_annual, label = candidates[0]
+    return {"status": "paid", "amount": usd_annual, "label": label}
+
+
+def pay_info(job):
+    """Extract pay status, approximate annual USD amount, and a concise display label."""
+    if not isinstance(job, dict):
+        return {"status": "unspecified", "amount": None, "label": ""}
+
+    dedicated = " ".join(
+        _text(job.get(field))
+        for field in ("pay", "salary", "stipend", "compensation")
+        if _text(job.get(field))
+    )
+    title = _text(job.get("title"))
+    description = _text(job.get("description"))
+
+    for text, is_dedicated in ((dedicated, True), (title, False), (description, False)):
+        if not text:
+            continue
+        parsed = _extract_numeric_pay(text, from_dedicated_field=is_dedicated)
+        if parsed is not None:
+            return parsed
+
+    combined = " ".join(part for part in (dedicated, title, description) if part)
+    if combined:
+        if _has_unpaid_signal(combined):
+            return {"status": "unpaid", "amount": 0, "label": "Unpaid"}
+        if _has_paid_mention(combined):
+            return {"status": "paid", "amount": None, "label": "Paid"}
+
+    return {"status": "unspecified", "amount": None, "label": ""}
+
+
+def matches_pay(job, selected):
+    """Return whether a listing matches the chosen pay filter."""
+    if not selected:
+        return True
+    return pay_info(job)["status"] == selected
+
+
+def _publication_stamp(job, publication_fn):
+    date, _ = publication_fn(job)
+    if date is None:
+        return ""
+    if date.tzinfo is not None:
+        return date.astimezone(timezone.utc).isoformat()
+    return date.replace(tzinfo=timezone.utc).isoformat()
+
+
+def _source_key(job):
+    sources = job.get("sources")
+    if isinstance(sources, (list, tuple)):
+        values = sorted(str(item).strip().casefold() for item in sources if item)
+        return ", ".join(values)
+    if isinstance(sources, str):
+        return sources.strip().casefold()
+    source = job.get("source")
+    if isinstance(source, str):
+        return source.strip().casefold()
+    return ""
+
+
+def _entry_key(job, sort_mode, publication_fn):
+    url = str(job.get("url", ""))
+    if sort_mode == "newest":
+        return (_publication_stamp(job, publication_fn), url)
+    if sort_mode == "oldest":
+        stamp = _publication_stamp(job, publication_fn)
+        return (0 if stamp else 1, stamp, url)
+    if sort_mode == "source":
+        src = _source_key(job)
+        return (0 if src else 1, src, url)
+    if sort_mode == "source-desc":
+        return (_source_key(job), url)
+    if sort_mode == "pay-desc":
+        info = pay_info(job)
+        if info["status"] == "paid" and info["amount"] is not None:
+            rank, neg_amount = 0, -info["amount"]
+        elif info["status"] == "paid":
+            rank, neg_amount = 1, 0
+        elif info["status"] == "unspecified":
+            rank, neg_amount = 2, 0
+        else:
+            rank, neg_amount = 3, 0
+        return (rank, neg_amount, url)
+    if sort_mode == "experience":
+        rank = {"entry-level": 0, "mid-level": 1, "senior": 2, "unspecified": 3}[experience_level(job)]
+        return (rank, url)
+    if sort_mode == "experience-desc":
+        rank = {"senior": 0, "mid-level": 1, "entry-level": 2, "unspecified": 3}[experience_level(job)]
+        return (rank, url)
+    raise ValueError(f"Invalid sort mode: {sort_mode}")
+
+
+def _is_descending(sort_mode):
+    return sort_mode in ("newest", "source-desc")
+
+
+def sort_entries(jobs, sort_mode, publication_fn):
+    """Return sorted (key, job) entries for the requested catalog sort mode."""
+    if sort_mode not in SORT_OPTIONS:
+        raise ValueError(f"Invalid sort mode: {sort_mode}")
+    entries = [(_entry_key(job, sort_mode, publication_fn), job) for job in jobs]
+    entries.sort(key=lambda row: row[0], reverse=_is_descending(sort_mode))
+    return entries
+
+
+def _is_strict_int(value):
+    return type(value) is int
+
+
+def _validate_cursor(cursor, sort_mode):
+    if not isinstance(cursor, list):
+        raise ValueError("Invalid listing cursor")
+    if sort_mode in ("newest", "source-desc"):
+        if len(cursor) != 2 or not all(isinstance(part, str) for part in cursor):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode in ("oldest", "source"):
+        if (
+            len(cursor) != 3
+            or not _is_strict_int(cursor[0])
+            or cursor[0] not in (0, 1)
+            or not isinstance(cursor[1], str)
+            or not isinstance(cursor[2], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode == "pay-desc":
+        if (
+            len(cursor) != 3
+            or not _is_strict_int(cursor[0])
+            or cursor[0] not in (0, 1, 2, 3)
+            or not _is_strict_int(cursor[1])
+            or cursor[1] > 0
+            or (cursor[0] != 0 and cursor[1] != 0)
+            or not isinstance(cursor[2], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode in ("experience", "experience-desc"):
+        if (
+            len(cursor) != 2
+            or not _is_strict_int(cursor[0])
+            or cursor[0] not in (0, 1, 2, 3)
+            or not isinstance(cursor[1], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    else:
+        raise ValueError(f"Invalid sort mode: {sort_mode}")
+    return tuple(cursor)
+
+
+def apply_cursor(entries, sort_mode, after):
+    """Filter sorted entries past an encoded cursor and return (filtered_entries, cursor_fn)."""
+    if sort_mode not in SORT_OPTIONS:
+        raise ValueError(f"Invalid sort mode: {sort_mode}")
+
+    def cursor_fn(item):
+        if (
+            isinstance(item, tuple)
+            and len(item) == 2
+            and isinstance(item[0], tuple)
+            and isinstance(item[1], dict)
+        ):
+            key = item[0]
+        else:
+            key = item
+        return json.dumps(key, separators=(",", ":"))
+
+    if not after:
+        return list(entries), cursor_fn
+    if not isinstance(after, str):
+        raise ValueError("Invalid listing cursor")
+
+    cursor = _validate_cursor(json.loads(after), sort_mode)
+    if _is_descending(sort_mode):
+        filtered = [(key, job) for key, job in entries if key < cursor]
+    else:
+        filtered = [(key, job) for key, job in entries if key > cursor]
+    return filtered, cursor_fn
