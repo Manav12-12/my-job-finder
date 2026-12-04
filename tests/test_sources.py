@@ -6,7 +6,8 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
-from internship_finder.sources import fetch
+from internship_finder.classify import pay_info
+from internship_finder.sources import _is_low_quality, fetch
 from internship_finder.web import Product, source_name
 
 
@@ -262,7 +263,9 @@ class SourcesTest(unittest.TestCase):
         ]
         repositories = {
             "simplify": "SimplifyJobs/Summer2027-Internships",
+            "simplify2026": "SimplifyJobs/Summer2026-Internships",
             "vanshb03": "vanshb03/Summer2026-Internships",
+            "vanshb03_2027": "vanshb03/Summer2027-Internships",
         }
         for provider, repo in repositories.items():
             with self.subTest(provider=provider):
@@ -369,6 +372,331 @@ class SourcesTest(unittest.TestCase):
         }]}], filters={"eligibility": ["india-onsite"]})
         self.assertEqual([(j["employment"], j["published_at"], j["eligibility"]) for j in jobs],
                          [("apprenticeship", "2025-01-02T00:00:00.123000Z", "india-onsite")])
+
+
+    def test_remoteok_skips_metadata_maps_fields_salary_tags_and_apply_url(self):
+        rows = [
+            {"last_updated": 1_735_776_000, "legal": "Terms of service"},
+            {"position": TITLE, "company": "Missing URL"},
+            {"url": URL, "company": "Missing Position"},
+            {
+                "position": "Machine Learning Intern",
+                "company": "Neural Labs",
+                "description": "<p>Build <strong>LLM</strong> evaluation tools.</p>",
+                "location": "Worldwide",
+                "url": "https://remoteok.com/remote-jobs/ml-intern-1",
+                "apply_url": "https://remoteok.com/l/ml-intern-1",
+                "date": "2026-12-01T14:30:00+00:00",
+                "salary_min": 80000,
+                "salary_max": 120000,
+                "tags": ["python", "intern", "ml"],
+            },
+            {
+                "position": "Detection Engineer",
+                "company": "Shield Ops",
+                "description": "<p>Threat detection rules.</p>",
+                "location": "",
+                "url": "https://remoteok.com/remote-jobs/detection-2",
+                "apply_url": "javascript:alert(1)",
+                "date": "2026-12-02T05:30:00+05:30",
+                "salary_min": 0,
+                "salary_max": 0,
+                "tags": ["contract", "security"],
+            },
+            {
+                "position": "MLOps Engineer",
+                "company": "Infra AI",
+                "description": "GPU orchestration.",
+                "location": "India",
+                "url": "https://remoteok.com/remote-jobs/mlops-3",
+                "date": "2026-12-03T10:00:00Z",
+                "salary_min": 90000,
+                "tags": ["python", "mlops"],
+            },
+            {
+                "position": "Cybersecurity Engineer",
+                "company": "US Only Corp",
+                "location": "United States",
+                "url": "https://remoteok.com/remote-jobs/us-only-4",
+                "date": "2026-12-03T10:00:00Z",
+                "tags": ["part_time"],
+            },
+        ]
+        jobs, calls = self.fetch_rows("remoteok", [rows])
+        self.assertEqual(calls[0].args[0].full_url, "https://remoteok.com/api")
+        self.assertEqual(len(jobs), 3)
+        self.assertEqual(jobs[0]["title"], "Machine Learning Intern")
+        self.assertEqual(jobs[0]["company"], "Neural Labs")
+        self.assertEqual(jobs[0]["description"], "Build LLM evaluation tools.")
+        self.assertEqual(jobs[0]["eligibility"], "worldwide")
+        self.assertEqual(jobs[0]["employment"], "internship")
+        self.assertEqual(jobs[0]["category"], "machine-learning")
+        self.assertEqual(jobs[0]["published_at"], "2026-12-01T14:30:00Z")
+        self.assertEqual(jobs[0]["apply_url"], "https://remoteok.com/l/ml-intern-1")
+        self.assertEqual(jobs[0]["salary"], "$80,000 - $120,000/yr")
+        self.assertEqual(pay_info(jobs[0])["status"], "paid")
+        self.assertNotIn("apply_url", jobs[1])
+        self.assertNotIn("salary", jobs[1])
+        self.assertEqual((jobs[1]["employment"], jobs[1]["eligibility"], jobs[1]["category"], jobs[1]["published_at"]),
+                         ("contract", "uncertain", "cybersecurity", "2026-12-02T00:00:00Z"))
+        self.assertEqual((jobs[2]["employment"], jobs[2]["eligibility"], jobs[2]["salary"]),
+                         ("unspecified", "india", "$90,000/yr"))
+
+    def test_workingnomads_parses_remote_listings_and_pub_date(self):
+        rows = [
+            {
+                "title": "GenAI Research Intern",
+                "company_name": "Nomad AI",
+                "description": "<p>Fine-tune open models.</p>",
+                "location": "Worldwide",
+                "url": "https://www.workingnomads.com/jobs/genai-intern",
+                "pub_date": "2026-12-02T17:30:00+05:30",
+            },
+            {
+                "title": "DevSecOps Engineer",
+                "company_name": "Cloud Guard",
+                "description": "Harden CI pipelines.",
+                "location": "India",
+                "url": "https://www.workingnomads.com/jobs/devsecops",
+                "pub_date": "2026-12-03T08:15:00Z",
+            },
+            {
+                "title": "AI Engineer",
+                "company_name": "US Shop",
+                "description": "Remote in US only.",
+                "location": "USA",
+                "url": "https://www.workingnomads.com/jobs/us-ai",
+                "pub_date": "2026-12-03T08:15:00Z",
+            },
+        ]
+        jobs, calls = self.fetch_rows("workingnomads", [rows])
+        self.assertEqual(calls[0].args[0].full_url, "https://www.workingnomads.com/api/exposed_jobs/")
+        self.assertEqual(
+            [(j["title"], j["company"], j["category"], j["eligibility"], j["published_at"]) for j in jobs],
+            [
+                ("GenAI Research Intern", "Nomad AI", "machine-learning", "worldwide", "2026-12-02T12:00:00Z"),
+                ("DevSecOps Engineer", "Cloud Guard", "cybersecurity", "india", "2026-12-03T08:15:00Z"),
+            ],
+        )
+        self.assertEqual(jobs[0]["description"], "Fine-tune open models.")
+
+    def test_smartrecruiters_paginates_maps_fields_and_source_name(self):
+        page_one = {"content": [{
+            "id": "744000010001",
+            "name": "Machine Learning Intern",
+            "company": {"name": "Robert Bosch GmbH"},
+            "location": {"fullLocation": "Bengaluru, India", "city": "Bengaluru", "country": "in", "hybrid": True},
+            "typeOfEmployment": {"label": "Intern"},
+            "experienceLevel": {"label": "Internship"},
+            "releasedDate": "2026-12-01T09:15:00.000Z",
+        }]}
+        page_two = {"content": [{
+            "id": "744000010002",
+            "name": "Cybersecurity Analyst",
+            "company": {"name": "Bosch"},
+            "location": {"city": "Pune", "country": "in", "remote": True},
+            "typeOfEmployment": {"label": "Contract"},
+            "experienceLevel": {"label": "Entry Level"},
+            "releasedDate": "2026-12-02T11:30:00+05:30",
+        }]}
+        page_three = {"content": []}
+        jobs, calls = self.fetch_rows(
+            "smartrecruiters", [page_one, page_two, page_three],
+            board="BoschGroup", company="Bosch",
+        )
+        self.assertEqual(
+            [(parse_qs(urlsplit(c.args[0].full_url).query)["limit"],
+              parse_qs(urlsplit(c.args[0].full_url).query)["offset"]) for c in calls],
+            [(["1"], ["0"]), (["1"], ["1"]), (["1"], ["2"])],
+        )
+        self.assertTrue(
+            calls[0].args[0].full_url.startswith(
+                "https://api.smartrecruiters.com/v1/companies/BoschGroup/postings?"
+            )
+        )
+        self.assertEqual(
+            [(j["url"], j["company"], j["location"], j["eligibility"], j["employment"], j["experience"], j["published_at"])
+             for j in jobs],
+            [
+                ("https://jobs.smartrecruiters.com/BoschGroup/744000010001",
+                 "Robert Bosch GmbH", "Bengaluru, India", "bengaluru-hybrid",
+                 "internship", "Internship", "2026-12-01T09:15:00Z"),
+                ("https://jobs.smartrecruiters.com/BoschGroup/744000010002",
+                 "Bosch", "Pune, in", "india",
+                 "contract", "Entry Level", "2026-12-02T06:00:00Z"),
+            ],
+        )
+        onsite_page = {"content": [{
+            "id": "744000010003",
+            "name": "AI/ML Intern",
+            "company": {"name": "Bosch"},
+            "location": {"fullLocation": "Bengaluru, India", "country": "in"},
+            "typeOfEmployment": {"label": "Intern"},
+            "releasedDate": "2026-12-03T00:00:00Z",
+        }]}
+        onsite_jobs, _ = self.fetch_rows(
+            "smartrecruiters", [onsite_page, {"content": []}],
+            board="BoschGroup", company="Bosch", filters={"eligibility": ["india-onsite"]},
+        )
+        self.assertEqual([j["eligibility"] for j in onsite_jobs], ["india-onsite"])
+        self.assertEqual(
+            source_name({"type": "smartrecruiters", "board": "BoschGroup", "company": "Bosch"}),
+            "smartrecruiters:BoschGroup",
+        )
+
+    def test_unstop_extracts_published_at_and_details_description(self):
+        base = {
+            "title": TITLE,
+            "organisation": {"name": "Example Labs"},
+            "end_date": "2099-01-01T00:00:00+05:30",
+            "jobDetail": {"type": "wfh", "locations": ["India"]},
+        }
+        rows = [
+            {
+                **base,
+                "seo_url": URL + "/approved",
+                "approved_date": "2026-12-02 16:14:56 GMT+0530",
+                "updated_at": "2026-12-03T00:00:00Z",
+                "details": "<p>Build <b>deep learning</b> models.</p><p>Mentorship included.</p>",
+            },
+            {
+                **base,
+                "seo_url": URL + "/updated-fallback",
+                "updated_at": "2026-12-03T18:00:00+05:30",
+                "details": "<p>Applied ML internship.</p>",
+            },
+            {
+                **base,
+                "seo_url": URL + "/bad-approved-fallback",
+                "approved_date": "not-a-date",
+                "updated_at": "2026-12-04T09:00:00Z",
+            },
+        ]
+        payload = {"data": {"data": rows}}
+        jobs, _ = self.fetch_rows("unstop", [payload] * 5)
+        self.assertEqual(
+            [(j["url"], j["published_at"], j["description"]) for j in jobs],
+            [
+                (URL + "/approved", "2026-12-02T10:44:56Z", "Build deep learning models.\nMentorship included."),
+                (URL + "/updated-fallback", "2026-12-03T12:30:00Z", "Applied ML internship."),
+                (URL + "/bad-approved-fallback", "2026-12-04T09:00:00Z", ""),
+            ],
+        )
+
+    def test_quality_guard_filters_low_quality_and_keeps_real_roles(self):
+        spam_rows = [
+            {"title": "Freelance AI Trainer (Python)", "company": "GigCo", "url": URL + "/1", "location": "Remote"},
+            {"title": "AI Data Rater", "company": "RaterCo", "url": URL + "/2", "location": "Remote"},
+            {"title": "Data Rater - Machine Learning", "company": "RaterCo", "url": URL + "/3", "location": "Remote"},
+            {"title": "Data Annotator (AI/ML)", "company": "LabelGig", "url": URL + "/4", "location": "Remote"},
+            {"title": "Prompt Writer - Generative AI", "company": "PromptCo", "url": URL + "/5", "location": "Remote"},
+            {"title": "LLM Trainer", "company": "TrainCo", "url": URL + "/6", "location": "Remote"},
+            {"title": "AI Content Writer", "company": "ContentCo", "url": URL + "/7", "location": "Remote"},
+            {"title": "AI Data Specialist - English", "company": "LangCo", "url": URL + "/8", "location": "Remote"},
+            {"title": "AI Campus Ambassador Intern", "company": "ClubCo", "url": URL + "/9", "location": "Remote"},
+            {"title": "Machine Learning Intern", "company": "ScamEdu", "url": URL + "/10", "location": "Remote",
+             "description": "A registration fee of INR 1999 is required to enroll."},
+            {"title": "Cybersecurity Intern", "company": "FakeAcademy", "url": URL + "/11", "location": "Remote",
+             "description": "Paid training program with a training fee before certification."},
+            {"title": "Data Science Intern", "company": "PayIntern", "url": URL + "/12", "location": "Remote",
+             "description": "Pay to intern program for college students."},
+            {"title": "AI Engineer", "company": "DataAnnotation", "url": URL + "/13", "location": "Remote"},
+        ]
+        legit_rows = [
+            {"title": "Machine Learning Intern", "company": "Anthropic", "url": URL + "/ok1", "location": "Remote",
+             "description": "Work on foundation models and model training."},
+            {"title": "Data Science Intern", "company": "Labelbox", "url": URL + "/ok2", "location": "Remote",
+             "description": "Build workflows used by data annotators and ML engineers."},
+            {"title": "Machine Learning Engineer Intern", "company": "Snorkel AI", "url": URL + "/ok3", "location": "Remote",
+             "description": "Develop programmatic data annotation pipelines."},
+            {"title": "Cybersecurity Intern", "company": "Chainguard", "url": URL + "/ok4", "location": "Remote",
+             "description": "Vulnerability research and container security."},
+            {"title": "Applied Scientist Intern", "company": "Perplexity", "url": URL + "/ok5", "location": "Remote",
+             "description": "Paid internship with competitive stipend. No registration fee or training fee."},
+            {"title": "Detection Engineer Intern", "company": "Semgrep", "url": URL + "/ok6", "location": "Remote",
+             "description": "Paid training provided during onboarding."},
+            {"title": "AI Safety Research Intern", "company": "Cohere", "url": URL + "/ok7", "location": "Remote",
+             "description": "Evaluate red team findings on LLMs."},
+        ]
+        jobs, _ = self.fetch_rows("json", [spam_rows + legit_rows], url=URL, authorized=True)
+        self.assertEqual([j["url"] for j in jobs], [row["url"] for row in legit_rows])
+        self.assertTrue(_is_low_quality("AI Trainer", "Example", ""))
+        self.assertFalse(_is_low_quality("Model Training Intern", "Together AI", "Optimize distributed training."))
+
+    def test_broadened_role_patterns_and_generic_intern_fallback(self):
+        rows = [
+            {"title": "MLOps Intern", "url": URL + "/mlops", "location": "Remote"},
+            {"title": "GenAI Intern", "url": URL + "/genai", "location": "Remote"},
+            {"title": "Gen AI Engineer", "url": URL + "/gen-ai", "location": "Remote"},
+            {"title": "AI/ML Intern", "url": URL + "/aiml", "location": "Remote"},
+            {"title": "AI Safety Intern", "url": URL + "/safety", "location": "Remote"},
+            {"title": "Research Scientist Intern", "url": URL + "/rs", "location": "Remote"},
+            {"title": "Research Engineer Intern", "url": URL + "/re", "location": "Remote"},
+            {"title": "DevSecOps Intern", "url": URL + "/devsecops", "location": "Remote"},
+            {"title": "SecOps Intern", "url": URL + "/secops", "location": "Remote"},
+            {"title": "Cyber Defense Intern", "url": URL + "/defense", "location": "Remote"},
+            {"title": "Red Team Intern", "url": URL + "/redteam", "location": "Remote"},
+            {"title": "Blue Team Intern", "url": URL + "/blueteam", "location": "Remote"},
+            {"title": "Detection Engineer Intern", "url": URL + "/detect", "location": "Remote"},
+            {"title": "Vulnerability Research Intern", "url": URL + "/vuln", "location": "Remote"},
+            {"title": "Software Intern", "url": URL + "/sw", "location": "Remote",
+             "description": "Build machine learning inference services."},
+            {"title": "Summer Intern", "url": URL + "/summer", "location": "Remote",
+             "description": "Support cloud security and threat detection."},
+            {"title": "Data Intern", "url": URL + "/data", "location": "Remote",
+             "description": "Work on deep learning datasets."},
+            {"title": "Graduate Apprentice", "url": URL + "/grad", "location": "Remote",
+             "description": "Assist with vulnerability research."},
+            {"title": "Marketing Intern", "url": URL + "/mkt", "location": "Remote",
+             "description": "Use AI tools."},
+            {"title": "Sales Intern", "url": URL + "/sales", "location": "Remote",
+             "description": "Sell cybersecurity products."},
+        ]
+        jobs, _ = self.fetch_rows("json", [rows], url=URL, authorized=True)
+        matched = {j["url"]: j["category"] for j in jobs}
+        for suffix in ("/mlops", "/genai", "/gen-ai", "/aiml", "/safety", "/rs", "/re", "/sw", "/data"):
+            self.assertEqual(matched[URL + suffix], "machine-learning")
+        for suffix in ("/devsecops", "/secops", "/defense", "/redteam", "/blueteam", "/detect", "/vuln", "/summer", "/grad"):
+            self.assertEqual(matched[URL + suffix], "cybersecurity")
+        self.assertNotIn(URL + "/mkt", matched)
+        self.assertNotIn(URL + "/sales", matched)
+
+    def test_sources_registry_contains_24_verified_additions_and_unspecified_employment(self):
+        config = json.loads((Path(__file__).resolve().parents[1] / "sources.json").read_text())
+        self.assertIn("unspecified", config["filters"]["employment"])
+        for kind in ("internship", "apprenticeship", "part-time", "contract", "unspecified"):
+            self.assertIn(kind, config["filters"]["employment"])
+        enabled = [entry for entry in config["sources"] if entry.get("enabled") is not False]
+        names = [source_name(entry) for entry in enabled]
+        self.assertEqual(len(names), len(set(names)))
+        expected_additions = {
+            "simplify2026:SimplifyJobs Summer 2026",
+            "vanshb03_2027:vanshb03 Summer 2027",
+            "remoteok:RemoteOK",
+            "workingnomads:Working Nomads",
+            "greenhouse:chainguard",
+            "greenhouse:tailscale",
+            "greenhouse:labelbox",
+            "greenhouse:snorkelai",
+            "greenhouse:bishopfox",
+            "ashby:cohere",
+            "ashby:perplexity",
+            "ashby:elevenlabs",
+            "ashby:modal",
+            "ashby:langchain",
+            "ashby:sierra",
+            "ashby:semgrep",
+            "ashby:socket",
+            "ashby:vanta",
+            "ashby:supabase",
+            "ashby:cognition",
+            "ashby:deepgram",
+            "ashby:writer",
+            "lever:spotify",
+            "smartrecruiters:BoschGroup",
+        }
+        self.assertEqual(len(expected_additions), 24)
+        self.assertTrue(expected_additions.issubset(set(names)))
 
 
 if __name__ == "__main__":

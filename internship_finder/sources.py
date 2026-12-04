@@ -18,10 +18,13 @@ ENDPOINTS = {
     "greenhouse": "https://boards-api.greenhouse.io/v1/boards/{board}/jobs?content=true",
     "lever": "https://api.lever.co/v0/postings/{board}",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{board}",
+    "smartrecruiters": "https://api.smartrecruiters.com/v1/companies/{board}/postings",
 }
 GITHUB_INTERNSHIP_FEEDS = {
     "simplify": "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json",
+    "simplify2026": "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json",
     "vanshb03": "https://raw.githubusercontent.com/vanshb03/Summer2026-Internships/dev/.github/scripts/listings.json",
+    "vanshb03_2027": "https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json",
 }
 PUBLIC_FEEDS = {
     **GITHUB_INTERNSHIP_FEEDS,
@@ -32,6 +35,8 @@ PUBLIC_FEEDS = {
     "internscan": "https://internscan.vercel.app/in/api/active.json",
     "unstop": "https://unstop.com/api/public/opportunity/search-result",
     "atrisi": "https://atrisi.org/collaborate/ml-ai-intern",
+    "remoteok": "https://remoteok.com/api",
+    "workingnomads": "https://www.workingnomads.com/api/exposed_jobs/",
 }
 DEFAULT_ELIGIBILITIES = {"worldwide", "india", "uncertain", "bengaluru-hybrid"}
 PUBLICATION_FIELDS = {
@@ -43,17 +48,71 @@ PUBLICATION_FIELDS = {
     "json": "published_at",
     "internscan": "posted",
     "atrisi": "datePosted",
+    "remoteok": "date",
+    "workingnomads": "pub_date",
+    "smartrecruiters": "releasedDate",
 }
 ROLE_PATTERNS = {
-    "cybersecurity": r"\b(?:cyber[\s-]*security|(?:application|cloud|information|product|offensive) security|"
+    "cybersecurity": r"\b(?:cyber[\s-]*security|cyber[\s-]*defense|(?:application|cloud|information|product|offensive) security|"
                      r"security (?:engineer\w*|analyst|consultant|research\w*|intern\w*|apprentice\w*)|appsec|infosec|"
+                     r"devsecops|secops|red[\s-]*team\w*|blue[\s-]*team\w*|detection engineer\w*|vulnerability research\w*|"
                      r"penetration test\w*|threat (?:intelligence|research\w*|detection|advisor)|incident response|"
                      r"soc (?:analyst|intern))\b",
-    "machine-learning": r"\b(?:ai|ml|artificial intelligence|machine learning|deep learning|"
-                        r"applied scientist|computer vision|nlp|natural language processing|"
+    "machine-learning": r"\b(?:ai|ml|ai/ml|mlops|gen[\s-]*ai|ai safety|artificial intelligence|machine learning|deep learning|"
+                        r"applied scientist|research scientist\w*|research engineer\w*|computer vision|nlp|natural language processing|"
                         r"generative ai|llms?|data scien\w*|ai agents?|agentic|foundation models?|"
                         r"model (?:evaluation|training)|reinforcement learning|robotics research)\b",
 }
+GENERIC_INTERN_TITLE = re.compile(
+    r"\b(?:software|data|developer|summer|winter|spring|fall|graduate|student|"
+    r"science|research|engineering|technical|analyst|security|cyber|ai|ml)"
+    r"(?:\s+(?:engineer(?:ing)?|developer|development|scien(?:ce|tist)|analyst|research|technical|20\d{2}))?"
+    r"\s+(?:intern(?:ship)?|apprentice(?:ship)?)\b",
+    re.I,
+)
+LOW_QUALITY_TITLE = re.compile(
+    r"\b(?:"
+    r"(?:ai|llm|gen\s*ai|generative\s+ai)(?:\s+model)?\s+trainers?|"
+    r"(?:ai\s+data|data|ai|llm|search\s+quality|response)\s+raters?|"
+    r"(?:(?:ai\s+)?data|ai|image|text|video|audio)\s+(?:annotators?|labell?ers?)|"
+    r"(?:(?:ai|llm)\s+)?prompt\s+writers?|"
+    r"(?:ai|llm)\s+content\s+writers?|"
+    r"ai\s+(?:data|training)\s+(?:specialists?|contributors?)|"
+    r"(?:campus|student)\s+ambassadors?|"
+    r"for\s+ai\s+training"
+    r")\b",
+    re.I,
+)
+LOW_QUALITY_COMPANY = re.compile(
+    r"\b(?:dataannotation(?:\.tech)?|remotasks|mindrift|alignerr)\b",
+    re.I,
+)
+LOW_QUALITY_DESCRIPTION = re.compile(
+    r"\b(?:"
+    r"freelance\s+(?:ai|llm)\s+trainers?|"
+    r"(?:ai|llm)\s+data\s+raters?|"
+    r"campus\s+ambassador\s+(?:program|internship|role|position)|"
+    r"as\s+a\s+campus\s+ambassador|"
+    r"(?:paid|pay)\s+per\s+task"
+    r")\b",
+    re.I,
+)
+LOW_QUALITY_FEE = re.compile(
+    r"\b(?:"
+    r"(?:registration|training|enrollment|enrolment|certification|internship|application|program|course)\s+fees?|"
+    r"pay[\s-]+to[\s-]+intern|"
+    r"fee[\s-]+based\s+(?:training|internship)|"
+    r"paid\s+training\s+programs?"
+    r")\b",
+    re.I,
+)
+LOW_QUALITY_FEE_NEGATION = re.compile(
+    r"\b(?:no|zero|without|free\s+of|waived?|not\s+(?:a|an))\b",
+    re.I,
+)
+UNSTOP_GMT_TIMESTAMP = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:GMT|UTC)(?:([+-]\d{2}):?(\d{2}))?$"
+)
 EMPLOYMENT_PATTERNS = {
     "apprenticeship": r"\bapprentice(?:ship)?s?\b",
     "internship": r"\b(?:intern(?:ship)?s?|co[\s-]?op)\b",
@@ -239,6 +298,18 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
                 break
         return
 
+    if provider == "smartrecruiters":
+        for page in range(max_pages):
+            query = urlencode({"limit": page_size, "offset": page * page_size})
+            payload = json.loads(_read(f"{url}?{query}", timeout, max_bytes))
+            rows = _object(payload).get("content")
+            if not isinstance(rows, list):
+                raise ValueError("Expected a list of SmartRecruiters postings")
+            yield from rows
+            if len(rows) < page_size:
+                break
+        return
+
     if provider == "unstop":
         pages = _bounded_int(source, "max_pages", min(3, max_pages), max_pages)
         for term in ("machine learning", "artificial intelligence", "cybersecurity", "data science", "deep learning"):
@@ -302,7 +373,11 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         yield from _rss_rows(body, url)
         return
     payload = json.loads(body)
-    if provider in GITHUB_INTERNSHIP_FEEDS or (provider == "json" and isinstance(payload, list)):
+    if (
+        provider in GITHUB_INTERNSHIP_FEEDS
+        or provider in {"remoteok", "workingnomads"}
+        or (provider == "json" and isinstance(payload, list))
+    ):
         rows = payload
     else:
         rows = _object(payload).get("jobs")
@@ -337,6 +412,63 @@ def _address(value):
     return ", ".join(filter(None, (_text(address.get(field)) for field in fields)))
 
 
+def _parse_unstop_timestamp(value):
+    text = _text(value)
+    if not text:
+        return None
+    match = UNSTOP_GMT_TIMESTAMP.fullmatch(text)
+    if match:
+        stamp, hours, minutes = match.groups()
+        offset = f"{hours}:{minutes}" if hours and minutes else "+00:00"
+        candidate = f"{stamp}{offset}"
+    else:
+        if not re.match(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}", text):
+            return None
+        candidate = re.sub(r"([+-]\d{2})(\d{2})$", r"\1:\2", text.replace("Z", "+00:00"))
+    try:
+        published = datetime.fromisoformat(candidate)
+    except (ValueError, OverflowError):
+        return None
+    if published.tzinfo is None:
+        return None
+    return published.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _remoteok_salary(row):
+    low = row.get("salary_min")
+    high = row.get("salary_max")
+    low = low if type(low) is int and low > 0 else None
+    high = high if type(high) is int and high > 0 else None
+    if low and high:
+        if low == high:
+            return f"${low:,}/yr"
+        if high < low:
+            low, high = high, low
+        return f"${low:,} - ${high:,}/yr"
+    if low:
+        return f"${low:,}/yr"
+    if high:
+        return f"${high:,}/yr"
+    return ""
+
+
+def _is_low_quality(title, company, description):
+    if LOW_QUALITY_TITLE.search(title) or LOW_QUALITY_COMPANY.search(company):
+        return True
+    if LOW_QUALITY_DESCRIPTION.search(description):
+        return True
+    combined = f"{title}\n{description}"
+    for match in LOW_QUALITY_FEE.finditer(combined):
+        before = combined[max(0, match.start() - 48):match.start()]
+        for sep in ("\n", ".", ";", ","):
+            idx = before.rfind(sep)
+            if idx != -1:
+                before = before[idx + 1:]
+        if not LOW_QUALITY_FEE_NEGATION.search(before):
+            return True
+    return False
+
+
 def _published_at(row, provider):
     if provider in GITHUB_INTERNSHIP_FEEDS:
         epoch = row.get("date_posted")
@@ -345,6 +477,12 @@ def _published_at(row, provider):
                 return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
             except (ValueError, OverflowError, OSError):
                 pass
+        return None
+    if provider == "unstop":
+        for field in ("approved_date", "updated_at"):
+            parsed = _parse_unstop_timestamp(row.get(field))
+            if parsed:
+                return parsed
         return None
     if provider == "rss":
         value = row.get("pubDate") or row.get("published")
@@ -371,7 +509,7 @@ def _published_at(row, provider):
     return None
 
 
-def _provider_fields(row, provider):
+def _provider_fields(row, provider, source=None):
     """Map provider fields to import fields before applying shared normalization."""
     if provider in GITHUB_INTERNSHIP_FEEDS:
         return {
@@ -393,8 +531,61 @@ def _provider_fields(row, provider):
             url = "https://unstop.com/" + public_url.lstrip("/")
         return {
             "company": _object(row.get("organisation")).get("name"), "title": row.get("title"),
-            "url": url, "location": " - ".join(filter(None, (workplace, location))),
+            "url": url, "description": row.get("details"),
+            "location": " - ".join(filter(None, (workplace, location))),
             "workplace": workplace, "employment": "internship",
+        }
+    if provider == "remoteok":
+        tags = " ".join(_text(tag).replace("_", "-") for tag in _array(row.get("tags")))
+        apply_url = _text(row.get("apply_url"))
+        return {
+            "title": row.get("position"),
+            "company": row.get("company"),
+            "description": row.get("description"),
+            "location": row.get("location"),
+            "url": row.get("url"),
+            "apply_url": apply_url if _http_url(apply_url) else "",
+            "salary": _remoteok_salary(row),
+            "workplace": "remote",
+            "employment": tags,
+        }
+    if provider == "workingnomads":
+        return {
+            "title": row.get("title"),
+            "company": row.get("company_name"),
+            "description": row.get("description"),
+            "location": row.get("location"),
+            "url": row.get("url"),
+            "workplace": "remote",
+        }
+    if provider == "smartrecruiters":
+        board = _text(_object(source).get("board"))
+        raw_id = row.get("id")
+        posting_id = _text(raw_id) or (str(raw_id) if type(raw_id) is int else "")
+        url = (
+            f"https://jobs.smartrecruiters.com/{quote(board, safe='')}/{quote(posting_id, safe='')}"
+            if board and posting_id else ""
+        )
+        loc = _object(row.get("location"))
+        location = _text(loc.get("fullLocation")) or ", ".join(
+            filter(None, (_text(loc.get("city")), _text(loc.get("country"))))
+        )
+        if loc.get("remote") is True:
+            workplace = "remote"
+        elif loc.get("hybrid") is True:
+            workplace = "hybrid"
+        else:
+            workplace = ""
+        return {
+            "title": row.get("name"),
+            "company": _object(row.get("company")).get("name"),
+            "url": url,
+            "description": row.get("description"),
+            "location": location,
+            "country": loc.get("country"),
+            "workplace": workplace,
+            "employment": _object(row.get("typeOfEmployment")).get("label"),
+            "experience": _object(row.get("experienceLevel")).get("label"),
         }
     if provider == "internscan":
         return {**row, "employment": "internship", "locations": _array(row.get("locations"))}
@@ -512,16 +703,16 @@ def _eligibility(location, workplace, title, description, explicit, country):
             return "bengaluru-hybrid"
         return "restricted" if location else "uncertain"
     if re.search(PHYSICAL, labels):
-        return "india-onsite" if re.search(INDIA, location) else "restricted"
+        return "india-onsite" if (re.search(INDIA, location) or country.upper() == "IN") else "restricted"
     remote = re.search(r"\b(?:remote|virtual|distributed)\b", labels) or re.search(
         r"\b(?:work (?:fully )?remotely|(?:fully remote|remote-first) (?:role|position|team)|"
         r"(?:remote work|remote role|remote position) (?:from|in|within))\b", description,
     )
     if explicit == "india" or (remote and (
-        re.search(INDIA, location) or any(re.search(INDIA, limit) for limit in limits)
+        re.search(INDIA, location) or any(re.search(INDIA, limit) for limit in limits) or country.upper() == "IN"
     )):
         return "india"
-    if not remote and re.search(INDIA, location):
+    if not remote and (re.search(INDIA, location) or country.upper() == "IN"):
         return "india-onsite"
 
     region = re.sub(MODE, "", location)
@@ -549,15 +740,19 @@ def _normalize(row, source, provider):
         row.get("active") is not True or row.get("is_visible") is False
     ):
         return None
-    fields = _provider_fields(row, provider)
+    if provider == "remoteok" and (not _text(row.get("position")) or not _text(row.get("url"))):
+        return None
+    fields = _provider_fields(row, provider, source)
     title = _text(fields.get("title"))
     url = _text(fields.get("url") or fields.get("link"))
     company = _text(fields.get("company") or source.get("company") or source.get("board"))
     if not title or not company or not _http_url(url):
         return None
     description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
+    if _is_low_quality(title, company, description):
+        return None
     role_evidence = title
-    if re.search(r"\b(?:research|engineering|technical) (?:intern(?:ship)?|apprentice(?:ship)?)\b", title, re.I):
+    if GENERIC_INTERN_TITLE.search(title):
         role_evidence = f"{title} {description}"
     category = next(
         (name for name, pattern in ROLE_PATTERNS.items() if re.search(pattern, role_evidence, re.I)),
@@ -588,6 +783,17 @@ def _normalize(row, source, provider):
         "category": category,
         "published_at": _published_at(row, provider),
     }
+    if provider == "remoteok":
+        apply_url = _text(fields.get("apply_url"))
+        if _http_url(apply_url):
+            job["apply_url"] = apply_url
+        salary = _text(fields.get("salary"))
+        if salary:
+            job["salary"] = salary
+    if provider == "smartrecruiters":
+        experience = _text(fields.get("experience"))
+        if experience:
+            job["experience"] = experience
     if provider == "unstop":
         if not fields["workplace"]:
             return None

@@ -14,7 +14,8 @@
       "internship",
       "apprenticeship",
       "part-time",
-      "contract"
+      "contract",
+      "unspecified"
     ],
     "eligibility": [
       "worldwide",
@@ -106,7 +107,31 @@
     {"type": "unstop", "company": "Unstop"},
     {"type": "simplify", "company": "SimplifyJobs"},
     {"type": "vanshb03", "company": "vanshb03"},
-    {"type": "atrisi", "company": "ATRISI"}
+    {"type": "atrisi", "company": "ATRISI"},
+    {"type": "simplify2026", "company": "SimplifyJobs Summer 2026"},
+    {"type": "vanshb03_2027", "company": "vanshb03 Summer 2027"},
+    {"type": "remoteok", "company": "RemoteOK"},
+    {"type": "workingnomads", "company": "Working Nomads"},
+    {"type": "greenhouse", "board": "chainguard", "company": "Chainguard"},
+    {"type": "greenhouse", "board": "tailscale", "company": "Tailscale"},
+    {"type": "greenhouse", "board": "labelbox", "company": "Labelbox"},
+    {"type": "greenhouse", "board": "snorkelai", "company": "Snorkel AI"},
+    {"type": "greenhouse", "board": "bishopfox", "company": "Bishop Fox"},
+    {"type": "ashby", "board": "cohere", "company": "Cohere"},
+    {"type": "ashby", "board": "perplexity", "company": "Perplexity"},
+    {"type": "ashby", "board": "elevenlabs", "company": "ElevenLabs"},
+    {"type": "ashby", "board": "modal", "company": "Modal"},
+    {"type": "ashby", "board": "langchain", "company": "LangChain"},
+    {"type": "ashby", "board": "sierra", "company": "Sierra"},
+    {"type": "ashby", "board": "semgrep", "company": "Semgrep"},
+    {"type": "ashby", "board": "socket", "company": "Socket"},
+    {"type": "ashby", "board": "vanta", "company": "Vanta"},
+    {"type": "ashby", "board": "supabase", "company": "Supabase"},
+    {"type": "ashby", "board": "cognition", "company": "Cognition"},
+    {"type": "ashby", "board": "deepgram", "company": "Deepgram"},
+    {"type": "ashby", "board": "writer", "company": "Writer"},
+    {"type": "lever", "board": "spotify", "company": "Spotify"},
+    {"type": "smartrecruiters", "board": "BoschGroup", "company": "Bosch"}
   ],
   "source_concurrency": 8
 }

@@ -2,17 +2,24 @@
 
 ## Bundled internship feeds
 
-The bundled registry enables 83 sources, with separate entries for the India and global InternScan feeds and one entry for all Himalayas queries.
-The default filters apply to these feeds and keep AI, machine learning, and cybersecurity roles with worldwide, India, Bengaluru hybrid, or uncertain eligibility.
+The bundled registry enables 107 sources, with separate entries for the India and global InternScan feeds and one entry for all Himalayas queries.
+The bundled `sources.json` filters keep AI, machine learning, and cybersecurity roles with worldwide, India, Bengaluru hybrid, or uncertain eligibility, and include `unspecified` employment alongside internships, apprenticeships, part-time, and contract roles so legitimate remote and internship postings without explicit employment tags are retained.
 
 - **Unstop public API** queries `https://unstop.com/api/public/opportunity/search-result` for internships.
   It requests up to 50 results per page for machine learning, artificial intelligence, cybersecurity, data science, and deep learning, and deduplicates matching listings by URL across searches.
   Each term defaults to three pages, capped by `http.max_pages`, and the Unstop source can override this using `max_pages`.
+  The adapter parses `approved_date` (including `GMT+0530` offsets) or ISO 8601 `updated_at` into UTC ISO 8601 `published_at` timestamps and maps `details` into the plain-text description.
   Work-from-home listings retain the supplied geographic restrictions and appear as uncertain when no location is supplied.
   The feed requires a future registration deadline and excludes listings marked as closed or awaiting registration.
-- **SimplifyJobs Summer2027** and **vanshb03 Summer2026** each read `.github/scripts/listings.json` from the repository's `dev` branch.
-  Both adapters keep rows with `active` set to `true` and skip rows with `is_visible` set to `false`.
+- **SimplifyJobs Summer2027**, **SimplifyJobs Summer2026**, **vanshb03 Summer2026**, and **vanshb03 Summer2027** each read `.github/scripts/listings.json` from the repository's `dev` branch.
+  All four adapters keep rows with `active` set to `true` and skip rows with `is_visible` set to `false`.
   They preserve the employer, application URL, and locations from each listing and use valid `date_posted` Unix timestamps as publication dates.
+- **RemoteOK** reads `https://remoteok.com/api` and skips non-job metadata objects that lack `position` or `url`.
+  It maps `position`, `company`, `description`, `location`, `url`, valid HTTP(S) `apply_url`, ISO 8601 `date`, and positive integer `salary_min`/`salary_max` bounds, sets `workplace` to `remote`, and infers employment from titles and tags.
+- **Working Nomads** reads `https://www.workingnomads.com/api/exposed_jobs/` as a remote job feed.
+  It maps `title`, `company_name`, `description`, `location`, `url`, and ISO 8601 `pub_date` timestamps.
+- **SmartRecruiters** queries `https://api.smartrecruiters.com/v1/companies/{board}/postings` with offset pagination capped by `http.page_size` and `http.max_pages`.
+  It builds canonical listing URLs under `https://jobs.smartrecruiters.com/{board}/{id}` and maps title, company, location, country, remote/hybrid flags, employment type, experience level, and `releasedDate`.
 - **InternScan Global** sets `scope` to `global` and reads `https://internscan.vercel.app/api/active.json`.
   The separate India source reads `https://internscan.vercel.app/in/api/active.json`.
   Eligibility still depends on each listing's geographic evidence.
@@ -24,10 +31,11 @@ The default filters apply to these feeds and keep AI, machine learning, and cybe
 ## Employer board review
 
 The December 3, 2026 review added 12 distinct employer boards to the 65 existing sources.
+A subsequent expansion added 24 verified high-signal sources across public feeds and ATS APIs: `simplify2026`, `vanshb03_2027`, `remoteok`, `workingnomads`, Greenhouse boards (`chainguard`, `tailscale`, `labelbox`, `snorkelai`, `bishopfox`), Ashby boards (`cohere`, `perplexity`, `elevenlabs`, `modal`, `langchain`, `sierra`, `semgrep`, `socket`, `vanta`, `supabase`, `cognition`, `deepgram`, `writer`), Lever board (`spotify`), and SmartRecruiters board (`BoschGroup`).
 The registry favors employers with India openings or early-career AI and security hiring.
 Each addition uses the employer's board on a documented public API.
 The web evidence below includes both current board views and indexed examples, which can outlive the postings.
-[Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html) · [Ashby public Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api)
+[Greenhouse Job Board API](https://docs.greenhouse.io/job-board.html) · [Ashby public Job Postings API](https://developers.ashbyhq.com/docs/public-job-posting-api) · [SmartRecruiters Posting API](https://developers.smartrecruiters.com/reference/listpostings)
 
 ### Live probes from the employer board review
 
@@ -57,13 +65,17 @@ Five listings from CloudSEK, Enterpret, and Instawork were onsite-only and retur
 
 - Each listing has a nullable `published_at` field.
   It uses ISO 8601, with offsets converted to UTC when available.
-  Greenhouse contributes `first_published` when present in the list response, Ashby contributes its last publication time, and Jobicy and Remotive contribute their listing publication times.
+  Greenhouse contributes `first_published` when present in the list response, Ashby contributes its last publication time, SmartRecruiters contributes `releasedDate`, RemoteOK contributes `date`, Working Nomads contributes `pub_date`, Unstop contributes `approved_date` or `updated_at`, and Jobicy and Remotive contribute their listing publication times.
   Remotive's documented offset-free timestamp retains its wall-clock time without a timezone.
   RSS uses `pubDate`, Atom uses `published`, and authorized JSON can supply an offset-aware `published_at`.
   Update timestamps, including Greenhouse `updated_at` and Himalayas `pubDate`, leave publication unknown.
   For Himalayas listings, the app labels the provider's update timestamp separately and uses it before falling back to first seen.
   Lever's public API documentation does not specify a publication field.
   [Greenhouse](https://docs.greenhouse.io/job-board.html) · [Ashby](https://developers.ashbyhq.com/docs/public-job-posting-api) · [Lever](https://github.com/lever/postings-api) · [Jobicy](https://github.com/Jobicy/remote-jobs-api) · [Remotive](https://github.com/remotive-com/remote-jobs-api) · [Himalayas](https://himalayas.app/api)
+- Normalization applies a quality guard before emitting listings.
+  It filters out freelance AI trainer, data rater, data annotator, prompt writer, AI content writer, campus ambassador, and fee-based or pay-to-intern listings while preserving legitimate AI, machine learning, data science, and cybersecurity internships and remote engineering roles.
+- Role classification covers core AI/ML and cybersecurity titles including MLOps, GenAI, AI/ML, AI safety, research scientist, research engineer, DevSecOps, SecOps, cyber defense, red team, blue team, detection engineering, and vulnerability research.
+  Generic technical and seasonal intern titles inspect the description for AI/ML or cybersecurity evidence, while non-technical intern titles such as marketing interns remain excluded.
 - `apprenticeship` and `internship` are separate employment values.
   The classifier can label India location evidence without a remote signal as `india-onsite`.
   Add this value explicitly to opt into onsite listings.
