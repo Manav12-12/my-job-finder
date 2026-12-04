@@ -127,16 +127,20 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_cursor_keeps_filters_order_and_page_limit(self):
         first = self.page("/jobs?q=Python&eligibility=india")
-        self.assertIn("Publication date unknown · First seen", first)
+        # Listings with real published_at sort ahead of first_seen fallbacks.
+        self.assertNotIn("Publication date unknown · First seen", first)
         link = unescape(re.search(r'id="load-more" href="([^"]+)"', first)[1])
         self.assertIn("q=Python&eligibility=india&after=", link)
         second = self.page(link)
+        self.assertIn("Publication date unknown · First seen", second)
+        self.assertIn("Python fallback", second)
         self.assertEqual(first.count('<article class="listing"'), PAGE_SIZE)
         self.assertEqual(second.count('<article class="listing"'), 4)
         self.assertNotIn("Python restricted", first + second)
         ids = re.findall(r"Python engineer (\d+)</a>", first + second)
         order = [*reversed(range(3, PAGE_SIZE + 3)), 2, 1, 0]
         self.assertEqual(ids, [f"{index:02}" for index in order])
+        self.assertLess(second.index("Python engineer 00"), second.index("Python fallback"))
         self.assertNotIn('id="load-more"', second)
         self.assertEqual(self.request("/jobs?after=invalid")[0], 400)
 
@@ -173,8 +177,10 @@ class WorkspaceTests(unittest.TestCase):
         with self.product.store() as store:
             store.refresh("fixture", [
                 dict(url=JOB + "direct", title="Direct Apply Role",
-                     apply_url="https://apply.example.org/role/1"),
-                dict(url=JOB + "fallback-apply", title="Fallback Apply Role"),
+                     apply_url="https://apply.example.org/role/1",
+                     published_at="2025-06-10T12:00:00Z"),
+                dict(url=JOB + "fallback-apply", title="Fallback Apply Role",
+                     published_at="2025-06-09T12:00:00Z"),
             ])
         html = self.page("/jobs")
         self.assertIn(
@@ -453,7 +459,8 @@ class WorkspaceTests(unittest.TestCase):
         titles = re.findall(r"(?:Alpha|Beta) Role \d+", p1 + p2)
         self.assertEqual(
             titles,
-            [f"Alpha Role {i:02}" for i in range(8)] + [f"Beta Role {i:02}" for i in range(8)],
+            [f"Alpha Role {i:02}" for i in reversed(range(8))]
+            + [f"Beta Role {i:02}" for i in reversed(range(8))],
         )
 
         # Paginate across sort=pay-desc
@@ -479,6 +486,149 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(
             form_destination("/jobs?q=Python&sort=newest"),
             "/jobs?q=Python",
+        )
+        self.assertEqual(
+            form_destination("/remote?experience=phd&sort=experience"),
+            "/remote?experience=phd&sort=experience",
+        )
+
+    def test_remote_route_filters_sorts_paginates_and_nav_order(self):
+        with self.product.store() as store:
+            remote_jobs = [
+                dict(
+                    url=f"{JOB}remote-{index:02}",
+                    title=f"Remote ML Engineer {index:02}",
+                    employment="full-time",
+                    eligibility="worldwide",
+                    location="Remote - Worldwide",
+                    description=f"Required: Python. Salary: ${120 + index}k/yr.",
+                    published_at=f"2025-09-{(index % 20) + 1:02}T10:00:00Z",
+                )
+                for index in range(PAGE_SIZE + 2)
+            ]
+            remote_jobs.extend([
+                dict(
+                    url=JOB + "remote-intern",
+                    title="Remote AI Intern",
+                    employment="internship",
+                    eligibility="india",
+                    location="Remote, India",
+                    description="Work from home AI internship.",
+                    published_at="2025-09-25T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "hybrid-role",
+                    title="Bengaluru Hybrid ML Engineer",
+                    employment="full-time",
+                    eligibility="bengaluru-hybrid",
+                    location="Bengaluru (Hybrid)",
+                    description="Hybrid role 3 days in office.",
+                    published_at="2025-09-26T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "onsite-role",
+                    title="Onsite Security Engineer",
+                    employment="full-time",
+                    eligibility="india-onsite",
+                    location="Hyderabad, India",
+                    description="On-site role in Hyderabad.",
+                    published_at="2025-09-27T10:00:00Z",
+                ),
+            ])
+            store.refresh("remote-feed", remote_jobs)
+
+        html = self.page("/remote")
+        # Navigation order: Jobs, Internships, Remote, Saved, Sources
+        nav_labels = re.findall(r'<nav aria-label="Workspace">(.*?)</nav>', html)[0]
+        self.assertEqual(
+            re.findall(r">([^<]+)</a>", nav_labels),
+            ["Jobs", "Internships", "Remote", "Saved", "Sources"],
+        )
+        self.assertIn('href="/remote" aria-current="page"', html)
+        self.assertIn("Remote AI Intern", html)
+        self.assertNotIn("Bengaluru Hybrid ML Engineer", html)
+        self.assertNotIn("Onsite Security Engineer", html)
+        self.assertIn('action="/remote"', html)
+        self.assertIn("Built services in Python.", html)
+
+        # Pagination keeps /remote route and filters
+        p1 = self.page("/remote?q=Remote+ML&sort=pay-desc")
+        self.assertEqual(p1.count('<article class="listing"'), PAGE_SIZE)
+        next_link = unescape(re.search(r'id="load-more" href="([^"]+)"', p1)[1])
+        self.assertTrue(next_link.startswith("/remote?"))
+        self.assertIn("sort=pay-desc", next_link)
+        p2 = self.page(next_link)
+        self.assertEqual(p2.count('<article class="listing"'), 2)
+        self.assertNotIn("Bengaluru Hybrid ML Engineer", p1 + p2)
+
+        # Save action preserves return_to=/remote
+        target = "/remote?q=Remote+AI"
+        status, headers, _ = self.request(
+            "/save",
+            {"url": JOB + "remote-intern", "saved": "1", "return_to": target},
+        )
+        self.assertEqual(status, 303)
+        self.assertIn(f"Location: {target}", headers)
+
+    def test_phd_experience_filter_and_badge(self):
+        with self.product.store() as store:
+            store.refresh("research-feed", [
+                dict(
+                    url=JOB + "phd-research",
+                    title="Research Scientist (PhD)",
+                    employment="full-time",
+                    eligibility="worldwide",
+                    location="Remote",
+                    description="PhD in machine learning required.",
+                    published_at="2025-10-02T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "junior-eng",
+                    title="Junior ML Engineer",
+                    employment="full-time",
+                    eligibility="worldwide",
+                    location="Remote",
+                    description="Entry-level engineering role.",
+                    published_at="2025-10-01T10:00:00Z",
+                ),
+            ])
+
+        all_html = self.page("/remote")
+        self.assertIn('<option value="phd">PhD / Doctoral</option>', all_html)
+        self.assertIn('<span class="experience phd">PhD / Doctoral</span>', all_html)
+
+        phd_only = self.page("/remote?experience=phd")
+        self.assertIn("Research Scientist (PhD)", phd_only)
+        self.assertNotIn("Junior ML Engineer", phd_only)
+
+    def test_saved_and_applied_ssr_visual_cues(self):
+        url = JOB + "14"
+        unsaved_html = self.page("/jobs?q=Python+engineer+14")
+        self.assertNotIn('<span class="saved-status saved">Saved</span>', unsaved_html)
+        self.assertIn('<button name="saved" value="1" aria-pressed="false">Save listing</button>', unsaved_html)
+        self.assertIn('<button name="applied" value="1" aria-pressed="false">Mark applied</button>', unsaved_html)
+
+        self.assertEqual(self.request("/save", {"url": url, "saved": "1"})[0], 303)
+        saved_html = self.page("/jobs?q=Python+engineer+14")
+        self.assertIn(f'data-url="{url}" data-applied="0" data-saved="1"', saved_html)
+        self.assertIn('<span class="saved-status saved">Saved</span>', saved_html)
+        self.assertIn(
+            '<button class="is-saved" name="saved" value="0" aria-pressed="true">Remove saved listing</button>',
+            saved_html,
+        )
+        self.assertIn('<button name="applied" value="1" aria-pressed="false">Mark applied</button>', saved_html)
+
+        self.assertEqual(self.request("/applied", {"url": url, "applied": "1"})[0], 303)
+        applied_html = self.page("/jobs?q=Python+engineer+14")
+        self.assertIn('<span class="applied-status current">Applied</span>', applied_html)
+        self.assertIn('<span class="saved-status saved">Saved</span>', applied_html)
+        self.assertIn(
+            '<button class="is-applied" name="applied" value="0" aria-pressed="true">Undo applied</button>',
+            applied_html,
+        )
+        self.assertIn(
+            '<button class="is-saved" name="saved" value="0" aria-pressed="true">Remove saved listing</button>',
+            applied_html,
         )
 
 
@@ -514,7 +664,10 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             expect(cards.nth(PAGE_SIZE).get_by_role("heading")).to_be_focused()
             expect(page.get_by_role("combobox", name="Eligibility", exact=True)).to_have_value("india")
             expect(page.get_by_role("status")).to_have_text("4 more listings loaded.")
-            cards.last.get_by_role("button", name="Save listing").click()
+            page.locator(".listing").filter(has_text="Python engineer 00").get_by_role(
+                "button", name="Save listing"
+            ).click()
+            expect(page.locator("#workspace-toast")).to_be_visible()
             page.get_by_role("link", name="Saved", exact=True).click()
             card = page.locator(".listing").filter(has_text="Python engineer 00")
             expect(card.get_by_text("Not applied", exact=True)).to_be_visible()
@@ -533,6 +686,7 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             self.assertIn("eligibility=india&after=", page.url)
             expect(page.locator(".listing")).to_have_count(4)
             for view, title in (("Internships", "Python internship"),
+                                ("Remote", "Remote"),
                                 ("Sources", "Source health")):
                 page.get_by_role("link", name=view, exact=True).click()
                 expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
@@ -562,16 +716,31 @@ class ChromiumWorkspaceTests(unittest.TestCase):
                 "rel", "noopener noreferrer"
             )
 
-            # Mark applied updates both Applied and Saved in-place without reload
+            # Selecting a card marks it active and clears selection when another card is clicked
+            second_card = page.locator(".listing").nth(1)
+            first_card.click()
+            expect(first_card).to_have_attribute("data-selected", "1")
+            expect(first_card.locator(".selected-indicator")).to_have_text("Selected")
+            second_card.click()
+            expect(second_card).to_have_attribute("data-selected", "1")
+            expect(first_card).not_to_have_attribute("data-selected", "1")
+
+            # Mark applied updates both Applied and Saved visual cues & toast in-place without reload
             first_card.get_by_role("button", name="Mark applied").click()
             expect(first_card.get_by_role("button", name="Undo applied")).to_be_visible()
+            expect(first_card.get_by_role("button", name="Undo applied")).to_have_attribute("aria-pressed", "true")
             expect(first_card.get_by_role("button", name="Remove saved listing")).to_be_visible()
+            expect(first_card.get_by_role("button", name="Remove saved listing")).to_have_attribute(
+                "aria-pressed", "true"
+            )
             expect(first_card.locator(".applied-status")).to_have_text("Applied")
+            expect(first_card.locator(".saved-status.saved")).to_have_text("Saved")
+            expect(page.locator("#workspace-toast")).to_be_visible()
             self.assertTrue(page.evaluate("window.__noReload === true"))
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))
 
-            # Filter and reset in-place without reload
+            # Changing sort select updates listings immediately in-place without clicking Search
             page.get_by_role("combobox", name="Sort by", exact=True).select_option("oldest")
-            page.get_by_role("button", name="Search", exact=True).click()
             expect(page.locator("#listings-section .toolbar .meta")).to_have_text("Oldest first")
             self.assertIn("sort=oldest", page.url)
             self.assertTrue(page.evaluate("window.__noReload === true"))
@@ -585,4 +754,9 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             page.get_by_role("button", name="Save resume").click()
             expect(page.locator("#page-status")).to_have_text("Resume saved and fit details updated.")
             self.assertTrue(page.evaluate("window.__noReload === true"))
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))
+
+            # Remote view fits mobile viewport with zero horizontal overflow
+            page.get_by_role("link", name="Remote", exact=True).click()
+            expect(page.get_by_role("heading", name="Remote", exact=True)).to_be_visible()
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))

@@ -23,6 +23,7 @@ from .classify import (
     SORT_OPTIONS,
     apply_cursor,
     experience_level,
+    is_remote_listing,
     matches_experience,
     matches_pay,
     pay_info,
@@ -40,6 +41,7 @@ PAGE_SIZE = 12
 VIEWS = {
     "/jobs": "Jobs",
     "/internships": "Internships",
+    "/remote": "Remote",
     "/saved": "Saved",
     "/sources": "Sources",
 }
@@ -209,6 +211,7 @@ def option_label(value):
         "machine-learning": "AI / Machine learning",
         "bengaluru-hybrid": "Bengaluru hybrid",
         "non-entry": "Not entry level",
+        "phd": "PhD / Doctoral",
     }.get(value, value.replace("-", " ").capitalize())
 
 
@@ -331,7 +334,8 @@ def listing(job, resume, target, now):
     if category:
         tags.append(("", category))
     if experience != "unspecified":
-        tags.append(("experience", option_label(experience)))
+        exp_kind = "experience phd" if experience == "phd" else "experience"
+        tags.append((exp_kind, option_label(experience)))
     if pay["status"] != "unspecified" and pay["label"]:
         pay_kind = "pay" if pay["status"] == "paid" else "pay attention"
         tags.append((pay_kind, pay["label"]))
@@ -341,16 +345,20 @@ def listing(job, resume, target, now):
         ("applied-status current" if job["applied"] else "applied-status",
          "Applied" if job["applied"] else "Not applied"),
     ])
+    if job["saved"]:
+        tags.append(("saved-status saved", "Saved"))
     badges = "".join(f'<span class="{kind}">{escape(label)}</span>' for kind, label in tags)
     actions = []
-    for field, endpoint, positive, negative in (
-        ("saved", "/save", "Save listing", "Remove saved listing"),
-        ("applied", "/applied", "Mark applied", "Undo applied"),
+    for field, endpoint, positive, negative, active_class in (
+        ("saved", "/save", "Save listing", "Remove saved listing", "is-saved"),
+        ("applied", "/applied", "Mark applied", "Undo applied", "is-applied"),
     ):
-        value = job[field]
+        value = bool(job[field])
+        cls = f' class="{active_class}"' if value else ""
+        pressed = "true" if value else "false"
         actions.append(f"""<form action="{endpoint}" method="post">
           {return_field(target)}<input type="hidden" name="url" value="{url}">
-          <button name="{field}" value="{int(not value)}">{negative if value else positive}</button>
+          <button{cls} name="{field}" value="{int(not value)}" aria-pressed="{pressed}">{negative if value else positive}</button>
         </form>""")
     return f"""
 <article class="listing" data-url="{url}" data-applied="{int(bool(job['applied']))}" data-saved="{int(bool(job['saved']))}">
@@ -447,6 +455,8 @@ def catalog_section(jobs, resume, path, query, now):
         jobs = [job for job in jobs if job.get("employment") in INTERNSHIP_TYPES]
     elif path == "/jobs":
         jobs = [job for job in jobs if job.get("employment") not in INTERNSHIP_TYPES]
+    elif path == "/remote":
+        jobs = [job for job in jobs if is_remote_listing(job)]
     selected = {key: query.get(key, [""])[0] for key in FILTERS}
     selected["employment"] = employment_group(selected["employment"])
     sort = query.get("sort", ["newest"])[0] or "newest"

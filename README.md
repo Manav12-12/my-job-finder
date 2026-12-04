@@ -14,13 +14,14 @@ python -m internship_finder serve
 
 Open `http://127.0.0.1:8765` in your browser.
 Use `serve --port 9000` to choose another port.
-Choose **Jobs** for other employment types, **Internships** for internships and apprenticeships together, or **Saved** for your bookmarks.
+Choose **Jobs** for other employment types, **Internships** for internships and apprenticeships together, **Remote** for remote-only listings, or **Saved** for your bookmarks.
 The home view combines all listing types.
 Search looks across listing titles, companies, locations, and descriptions.
 Cards preview long descriptions and provide **Read full description** to expand them.
-Use the category, eligibility, employment, application, and listing-status filters to narrow results.
-Listings sort newest first using the source publication date when available.
-When publication is unknown, the card labels its first-seen date separately.
+Use the category, eligibility, employment, source, experience level (including **PhD / Doctoral**), pay, application, and listing-status filters alongside the sort selector to narrow and order results.
+With JavaScript enabled, changing a filter or sort selector updates the listings immediately in place while keeping **Search** and **Reset** working with or without scripts.
+Listings sort newest first with real source publication dates ranked ahead of source-updated and first-seen fallbacks.
+When publication is unknown, the card labels its source-updated or first-seen date separately.
 Dates with no supplied time zone use UTC for ordering and display their time zone as unspecified.
 
 **Load more** retrieves up to 12 matching listings and keeps your search and filters.
@@ -29,15 +30,16 @@ With JavaScript disabled, the same link opens a server-rendered next page.
 A stale listing is one that no longer appears in any of its sources' latest successful snapshots.
 Saved listings remain available after going stale or expiring.
 
-**Save listing** adds a local bookmark.
-**Apply on source** opens the employer or provider site, and **Mark applied** and **Undo applied** update your local application status independently.
+**Save listing** adds a local bookmark, highlights the card with a **Saved** badge and active button state, and confirms changes with a bottom toast notification.
+**Apply on source** opens the employer or provider site in a new tab, and **Mark applied** and **Undo applied** update your local application status in place.
+Clicking a listing card marks it as the active selected job with an unmistakable highlighted border and **Selected** indicator.
 Paste your resume into **Resume** and save it to see required and preferred matches, gaps, uncertainty, and supporting excerpts under **Fit details**.
 Save an empty field to clear the resume.
 
 ## Workspace design
 
-The workspace uses a dark-green background, lighter green panels, and mint links and focus rings.
-Listing cards carry text badges for employment type, eligibility, and state, with blue for type, lavender for eligibility, green for current or applied state, and amber for stale or expired listings.
+The workspace uses a deep plum-black background, dark violet panels, and lavender links and focus rings.
+Listing cards carry high-contrast badges for employment type, experience level (including a distinct orchid badge for PhD / Doctoral roles), pay, eligibility, listing state, application state, emerald **Saved** bookmarks, and active **Selected** job highlights.
 The Sources view uses amber badges for outages.
 Filters and source cards reflow on small screens, and navigation, actions, and expandable fit details use native links, forms, and disclosures.
 Figma handoff is pending an approved design file.

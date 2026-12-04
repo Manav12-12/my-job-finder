@@ -9,6 +9,7 @@ let loadingMore = false;
 let refreshing = false;
 let savingResume = false;
 let filterRequestId = 0;
+let toastTimer = null;
 
 function getResults() {
   return document.querySelector("#listing-results");
@@ -37,6 +38,70 @@ async function fetchPage(url) {
   const response = await fetch(url, { headers: { Accept: "text/html" } });
   if (!response.ok) throw new Error("Page request failed");
   return parseHtml(await response.text());
+}
+
+function buildFilterUrl(form) {
+  const action = form.getAttribute("action") || window.location.pathname;
+  const params = new URLSearchParams();
+  for (const [key, value] of new FormData(form).entries()) {
+    if (!value) continue;
+    if (key === "sort" && value === "newest") continue;
+    params.set(key, value);
+  }
+  const query = params.toString();
+  return query ? `${action}?${query}` : action;
+}
+
+function showToast(message, variant = "neutral") {
+  if (!message || !document.body) return;
+  let toast = document.querySelector("#workspace-toast");
+  if (!toast) {
+    toast = document.createElement("div");
+    toast.id = "workspace-toast";
+    toast.setAttribute("aria-live", "polite");
+    toast.setAttribute("aria-atomic", "true");
+    document.body.append(toast);
+  }
+  toast.dataset.variant = variant;
+  toast.textContent = message;
+  toast.classList.add("is-visible");
+  if (toastTimer !== null) clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.classList.remove("is-visible");
+    toastTimer = null;
+  }, 3500);
+}
+
+function selectListingCard(card) {
+  if (!card || !card.isConnected) return;
+  const previous = document.querySelectorAll('.listing[data-selected="1"], .listing.is-selected');
+  for (const other of previous) {
+    if (other === card) continue;
+    delete other.dataset.selected;
+    other.classList.remove("is-selected");
+    other.querySelector(".selected-indicator")?.remove();
+  }
+  card.dataset.selected = "1";
+  card.classList.add("is-selected");
+  const tags = card.querySelector(".tags");
+  if (tags && !tags.querySelector(".selected-indicator")) {
+    const indicator = document.createElement("span");
+    indicator.className = "selected-indicator";
+    indicator.textContent = "Selected";
+    tags.append(indicator);
+  }
+}
+
+function pulseCardUpdated(card) {
+  if (!card || !card.isConnected) return;
+  card.classList.remove("just-updated");
+  void card.offsetWidth;
+  card.classList.add("just-updated");
+  if (card._updateTimer) clearTimeout(card._updateTimer);
+  card._updateTimer = window.setTimeout(() => {
+    card.classList.remove("just-updated");
+    delete card._updateTimer;
+  }, 900);
 }
 
 function findFitElement(card) {
@@ -97,18 +162,36 @@ function updateCardState(card, state, actionPath) {
   if (appliedButton) {
     appliedButton.value = applied ? "0" : "1";
     appliedButton.textContent = applied ? "Undo applied" : "Mark applied";
+    appliedButton.classList.toggle("is-applied", applied);
+    appliedButton.setAttribute("aria-pressed", applied ? "true" : "false");
   }
 
   const saveButton = card.querySelector('form[action="/save"] button[name="saved"]');
   if (saveButton) {
     saveButton.value = saved ? "0" : "1";
     saveButton.textContent = saved ? "Remove saved listing" : "Save listing";
+    saveButton.classList.toggle("is-saved", saved);
+    saveButton.setAttribute("aria-pressed", saved ? "true" : "false");
   }
 
   const badge = card.querySelector(".applied-status");
   if (badge) {
     badge.textContent = applied ? "Applied" : "Not applied";
     badge.className = applied ? "applied-status current" : "applied-status";
+  }
+
+  const tags = card.querySelector(".tags");
+  if (tags) {
+    let savedBadge = tags.querySelector(".saved-status");
+    if (saved && !savedBadge) {
+      savedBadge = document.createElement("span");
+      savedBadge.className = "saved-status saved";
+      savedBadge.textContent = "Saved";
+      if (badge) badge.after(savedBadge);
+      else tags.append(savedBadge);
+    } else if (!saved && savedBadge) {
+      savedBadge.remove();
+    }
   }
 
   const params = new URLSearchParams(window.location.search);
@@ -125,15 +208,24 @@ function updateCardState(card, state, actionPath) {
     card.remove();
     showEmptyIfNeeded(section);
     if (hadFocus && status) status.focus();
+  } else {
+    pulseCardUpdated(card);
+  }
+
+  let message;
+  let variant;
+  if (actionPath === "/applied") {
+    message = applied ? "Marked applied and saved." : "Application status cleared.";
+    variant = applied ? "applied" : "neutral";
+  } else {
+    message = saved ? "Listing saved." : "Removed from saved listings.";
+    variant = saved ? "saved" : "neutral";
   }
 
   if (status) {
-    if (actionPath === "/applied") {
-      status.textContent = applied ? "Marked applied and saved." : "Application status cleared.";
-    } else {
-      status.textContent = saved ? "Listing saved." : "Removed from saved listings.";
-    }
+    status.textContent = message;
   }
+  showToast(message, variant);
 }
 
 async function handleLoadMore(link) {
@@ -206,7 +298,10 @@ async function loadListingsView(targetUrl, { pushState = false, syncForm = false
       }
     }
     if (pushState) {
-      window.history.pushState({ workspaceUrl: targetUrl }, "", targetUrl);
+      const currentUrl = window.location.pathname + window.location.search;
+      if (targetUrl !== currentUrl) {
+        window.history.pushState({ workspaceUrl: targetUrl }, "", targetUrl);
+      }
     }
     const status = getStatus();
     if (status) {
@@ -252,8 +347,10 @@ async function handleListingAction(form, card, submitter) {
     if (!data.ok) throw new Error("Listing update rejected");
     updateCardState(card, data, actionPath);
   } catch {
+    const message = "Could not update listing. Try again.";
     const status = getStatus();
-    if (status) status.textContent = "Could not update listing. Try again.";
+    if (status) status.textContent = message;
+    showToast(message, "error");
   } finally {
     delete card.dataset.pending;
     card.removeAttribute("aria-busy");
@@ -334,6 +431,7 @@ async function handleRefreshSubmit(form, submitter) {
   const listings = document.querySelector("#listings-section");
   const button = submitter || form.querySelector("button");
   const body = new URLSearchParams(new FormData(form));
+  const selectedUrl = document.querySelector('.listing[data-selected="1"]')?.dataset.url || "";
 
   refreshing = true;
   if (sources) sources.setAttribute("aria-busy", "true");
@@ -358,6 +456,14 @@ async function handleRefreshSubmit(form, submitter) {
     const liveListings = document.querySelector("#listings-section");
     if (nextListings && liveListings) {
       liveListings.replaceWith(nextListings);
+      if (selectedUrl) {
+        for (const card of nextListings.querySelectorAll(".listing[data-url]")) {
+          if (card.dataset.url === selectedUrl) {
+            selectListingCard(card);
+            break;
+          }
+        }
+      }
     }
 
     const nextSources = doc.querySelector("#sources");
@@ -378,6 +484,11 @@ async function handleRefreshSubmit(form, submitter) {
 }
 
 document.addEventListener("click", (event) => {
+  const clickedCard = event.target instanceof Element ? event.target.closest(".listing") : null;
+  if (clickedCard) {
+    selectListingCard(clickedCard);
+  }
+
   if (!isPlainPrimaryClick(event)) return;
 
   const loadMore = event.target.closest("#load-more");
@@ -398,22 +509,29 @@ document.addEventListener("click", (event) => {
   }
 });
 
+document.addEventListener("auxclick", (event) => {
+  if (event.button !== 1) return;
+  const clickedCard = event.target instanceof Element ? event.target.closest(".listing") : null;
+  if (clickedCard) {
+    selectListingCard(clickedCard);
+  }
+});
+
+document.addEventListener("change", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLSelectElement)) return;
+  const form = target.closest("form.filters");
+  if (!form) return;
+  loadListingsView(buildFilterUrl(form), { pushState: true });
+});
+
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (!(form instanceof HTMLFormElement)) return;
 
   if (form.matches("form.filters")) {
     event.preventDefault();
-    const action = form.getAttribute("action") || window.location.pathname;
-    const params = new URLSearchParams();
-    for (const [key, value] of new FormData(form).entries()) {
-      if (!value) continue;
-      if (key === "sort" && value === "newest") continue;
-      params.set(key, value);
-    }
-    const query = params.toString();
-    const targetUrl = query ? `${action}?${query}` : action;
-    loadListingsView(targetUrl, { pushState: true });
+    loadListingsView(buildFilterUrl(form), { pushState: true });
     return;
   }
 
