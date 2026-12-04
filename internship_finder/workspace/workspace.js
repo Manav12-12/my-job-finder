@@ -1,23 +1,154 @@
-const results = document.querySelector("#listing-results");
-const status = document.querySelector("#page-status");
-let loading = false;
+const REFRESH_MESSAGES = {
+  complete: "Sources refreshed.",
+  errors: "Refresh finished with source errors. See source health.",
+  busy: "A refresh is already running.",
+  failed: "Refresh could not start. Check the server log and source configuration.",
+};
 
-document.addEventListener("click", async (event) => {
-  const link = event.target.closest("#load-more");
-  if (!link || event.defaultPrevented || event.button !== 0 ||
-      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-  event.preventDefault();
-  if (loading) return;
+let loadingMore = false;
+let refreshing = false;
+let savingResume = false;
+let filterRequestId = 0;
 
-  loading = true;
+function getResults() {
+  return document.querySelector("#listing-results");
+}
+
+function getStatus() {
+  return document.querySelector("#page-status");
+}
+
+function isPlainPrimaryClick(event) {
+  return (
+    !event.defaultPrevented &&
+    event.button === 0 &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    !event.altKey
+  );
+}
+
+function parseHtml(html) {
+  return new DOMParser().parseFromString(html, "text/html");
+}
+
+async function fetchPage(url) {
+  const response = await fetch(url, { headers: { Accept: "text/html" } });
+  if (!response.ok) throw new Error("Page request failed");
+  return parseHtml(await response.text());
+}
+
+function findFitElement(card) {
+  const details = card.querySelector("details.fit");
+  if (details) return details;
+  const prompt = card.querySelector("p.fit-prompt");
+  if (prompt) return prompt;
+  const link = card.querySelector('a[href="#resume"]');
+  return link ? link.closest("p") : null;
+}
+
+function showEmptyIfNeeded(section) {
+  const results = section?.querySelector("#listing-results");
+  if (!results || results.querySelector(".listing")) return;
+  const existing = results.nextElementSibling;
+  if (existing && existing.matches("p.panel")) return;
+  const empty = document.createElement("p");
+  empty.className = "panel";
+  empty.textContent = "No listings match this search.";
+  results.after(empty);
+}
+
+function setNotice(message) {
+  const main = document.querySelector("main#workspace");
+  if (!main) return;
+  let notice = main.querySelector(":scope > p.notice");
+  if (!notice) {
+    notice = document.createElement("p");
+    notice.className = "notice";
+    notice.setAttribute("role", "status");
+    const toolbar = main.querySelector(":scope > .toolbar");
+    if (toolbar) toolbar.after(notice);
+    else main.prepend(notice);
+  }
+  notice.textContent = message;
+}
+
+function syncFilterControls(form, params) {
+  const searchInput = form.querySelector('input[name="q"]');
+  if (searchInput) searchInput.value = params.get("q") || "";
+  for (const select of form.querySelectorAll("select[name]")) {
+    const name = select.name;
+    const value = name === "sort" ? (params.get("sort") || "newest") : (params.get(name) || "");
+    select.value = value;
+    if (select.value !== value) {
+      select.value = name === "sort" ? "newest" : "";
+    }
+  }
+}
+
+function updateCardState(card, state, actionPath) {
+  const applied = Boolean(state.applied);
+  const saved = Boolean(state.saved);
+  card.dataset.applied = applied ? "1" : "0";
+  card.dataset.saved = saved ? "1" : "0";
+
+  const appliedButton = card.querySelector('form[action="/applied"] button[name="applied"]');
+  if (appliedButton) {
+    appliedButton.value = applied ? "0" : "1";
+    appliedButton.textContent = applied ? "Undo applied" : "Mark applied";
+  }
+
+  const saveButton = card.querySelector('form[action="/save"] button[name="saved"]');
+  if (saveButton) {
+    saveButton.value = saved ? "0" : "1";
+    saveButton.textContent = saved ? "Remove saved listing" : "Save listing";
+  }
+
+  const badge = card.querySelector(".applied-status");
+  if (badge) {
+    badge.textContent = applied ? "Applied" : "Not applied";
+    badge.className = applied ? "applied-status current" : "applied-status";
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const activeApplied = params.get("applied") || "";
+  const removeForSavedView = window.location.pathname === "/saved" && !saved;
+  const removeForAppliedFilter =
+    (activeApplied === "applied" && !applied) ||
+    (activeApplied === "not-applied" && applied);
+  const section = card.closest("#listings-section");
+  const status = getStatus();
+
+  if (removeForSavedView || removeForAppliedFilter) {
+    const hadFocus = card.contains(document.activeElement);
+    card.remove();
+    showEmptyIfNeeded(section);
+    if (hadFocus && status) status.focus();
+  }
+
+  if (status) {
+    if (actionPath === "/applied") {
+      status.textContent = applied ? "Marked applied and saved." : "Application status cleared.";
+    } else {
+      status.textContent = saved ? "Listing saved." : "Removed from saved listings.";
+    }
+  }
+}
+
+async function handleLoadMore(link) {
+  if (loadingMore) return;
+  const results = getResults();
+  const status = getStatus();
+  if (!results) return;
+
+  loadingMore = true;
   link.setAttribute("aria-disabled", "true");
   results.setAttribute("aria-busy", "true");
-  status.textContent = "Loading listings…";
+  if (status) status.textContent = "Loading listings…";
 
   try {
-    const response = await fetch(link.href);
-    if (!response.ok) throw new Error("Listing request failed");
-    const page = new DOMParser().parseFromString(await response.text(), "text/html");
+    const page = await fetchPage(link.href);
     const nextResults = page.querySelector("#listing-results");
     if (!nextResults) throw new Error("Listing page missing");
     const cards = Array.from(nextResults.children);
@@ -28,15 +159,290 @@ document.addEventListener("click", async (event) => {
     if (next) link.href = next.getAttribute("href");
     else link.remove();
     results.removeAttribute("aria-busy");
-    status.textContent = cards.length
-      ? `${cards.length} more ${cards.length === 1 ? "listing" : "listings"} loaded.`
-      : "No more listings.";
-    if (keepFocus) (cards[0]?.querySelector("h3") ?? status).focus();
+    if (status) {
+      status.textContent = cards.length
+        ? `${cards.length} more ${cards.length === 1 ? "listing" : "listings"} loaded.`
+        : "No more listings.";
+    }
+    if (keepFocus) (cards[0]?.querySelector("h3") ?? status)?.focus();
   } catch {
-    status.textContent = "Could not load listings. Activate Load more to retry.";
+    if (status) status.textContent = "Could not load listings. Activate Load more to retry.";
   } finally {
     link.removeAttribute("aria-disabled");
     results.removeAttribute("aria-busy");
-    loading = false;
+    loadingMore = false;
   }
+}
+
+async function loadListingsView(targetUrl, { pushState = false, syncForm = false } = {}) {
+  const currentSection = document.querySelector("#listings-section");
+  if (!currentSection) {
+    window.location.assign(targetUrl);
+    return;
+  }
+
+  const requestId = ++filterRequestId;
+  currentSection.setAttribute("aria-busy", "true");
+  const initialStatus = getStatus();
+  if (initialStatus) initialStatus.textContent = "Updating listings…";
+
+  try {
+    const doc = await fetchPage(targetUrl);
+    if (requestId !== filterRequestId) return;
+    const nextSection = doc.querySelector("#listings-section");
+    if (!nextSection) throw new Error("Listings section missing");
+    const liveSection = document.querySelector("#listings-section");
+    if (!liveSection) return;
+    liveSection.replaceWith(nextSection);
+
+    const resumeReturn = document.querySelector('#resume form[action="/resume"] input[name="return_to"]');
+    if (resumeReturn) resumeReturn.value = targetUrl;
+
+    if (syncForm) {
+      const filterForm = document.querySelector("form.filters");
+      if (filterForm) {
+        const parsed = new URL(targetUrl, window.location.origin);
+        syncFilterControls(filterForm, parsed.searchParams);
+      }
+    }
+    if (pushState) {
+      window.history.pushState({ workspaceUrl: targetUrl }, "", targetUrl);
+    }
+    const status = getStatus();
+    if (status) {
+      const count = nextSection.querySelectorAll("#listing-results .listing").length;
+      status.textContent = count
+        ? `${count} ${count === 1 ? "listing" : "listings"} shown.`
+        : "No listings match this search.";
+    }
+  } catch {
+    if (requestId !== filterRequestId) return;
+    const liveSection = document.querySelector("#listings-section");
+    if (liveSection) liveSection.removeAttribute("aria-busy");
+    const status = getStatus();
+    if (status) status.textContent = "Could not update listings. Try again.";
+  }
+}
+
+async function handleListingAction(form, card, submitter) {
+  if (card.dataset.pending === "1") return;
+  const actionPath = form.getAttribute("action");
+  const button = submitter || form.querySelector("button[name]");
+  const body = new URLSearchParams(new FormData(form));
+  if (button && button.name) {
+    body.set(button.name, button.value);
+  }
+
+  card.dataset.pending = "1";
+  card.setAttribute("aria-busy", "true");
+  if (button) button.setAttribute("aria-disabled", "true");
+
+  try {
+    const response = await fetch(actionPath, {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+      keepalive: true,
+    });
+    if (!response.ok) throw new Error("Listing update failed");
+    const data = await response.json();
+    if (!data.ok) throw new Error("Listing update rejected");
+    updateCardState(card, data, actionPath);
+  } catch {
+    const status = getStatus();
+    if (status) status.textContent = "Could not update listing. Try again.";
+  } finally {
+    delete card.dataset.pending;
+    card.removeAttribute("aria-busy");
+    if (button) button.removeAttribute("aria-disabled");
+  }
+}
+
+async function handleResumeSubmit(form, submitter) {
+  if (savingResume) return;
+  const section = form.closest("#resume");
+  const button = submitter || form.querySelector("button");
+  const body = new URLSearchParams(new FormData(form));
+
+  savingResume = true;
+  if (section) section.setAttribute("aria-busy", "true");
+  if (button) button.setAttribute("aria-disabled", "true");
+
+  try {
+    const response = await fetch(form.getAttribute("action"), {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+    });
+    if (!response.ok) throw new Error("Resume update failed");
+    const data = await response.json();
+    if (!data.ok) throw new Error("Resume update rejected");
+
+    const remaining = new Map();
+    for (const card of document.querySelectorAll("#listing-results .listing[data-url]")) {
+      remaining.set(card.dataset.url, card);
+    }
+
+    let nextUrl = window.location.pathname + window.location.search;
+    let pagesFetched = 0;
+    while (remaining.size > 0 && nextUrl && pagesFetched < 10) {
+      const doc = await fetchPage(nextUrl);
+      pagesFetched += 1;
+      for (const fetchedCard of doc.querySelectorAll("#listing-results .listing[data-url]")) {
+        const currentCard = remaining.get(fetchedCard.dataset.url);
+        if (!currentCard) continue;
+        const newFit = findFitElement(fetchedCard);
+        const oldFit = findFitElement(currentCard);
+        if (newFit && oldFit) {
+          if (oldFit.tagName === "DETAILS" && oldFit.open && newFit.tagName === "DETAILS") {
+            newFit.open = true;
+          }
+          oldFit.replaceWith(newFit);
+        }
+        remaining.delete(fetchedCard.dataset.url);
+      }
+      const nextLink = doc.querySelector("#load-more");
+      nextUrl = nextLink ? nextLink.getAttribute("href") : "";
+    }
+
+    const status = getStatus();
+    if (status) {
+      const resumeText = (form.querySelector('textarea[name="resume"]')?.value || "").trim();
+      status.textContent = resumeText
+        ? "Resume saved and fit details updated."
+        : "Resume cleared.";
+    }
+  } catch {
+    const status = getStatus();
+    if (status) status.textContent = "Could not save resume. Try again.";
+  } finally {
+    if (section) section.removeAttribute("aria-busy");
+    if (button) button.removeAttribute("aria-disabled");
+    savingResume = false;
+  }
+}
+
+async function handleRefreshSubmit(form, submitter) {
+  if (refreshing) return;
+  const sources = document.querySelector("#sources");
+  const listings = document.querySelector("#listings-section");
+  const button = submitter || form.querySelector("button");
+  const body = new URLSearchParams(new FormData(form));
+
+  refreshing = true;
+  if (sources) sources.setAttribute("aria-busy", "true");
+  if (listings) listings.setAttribute("aria-busy", "true");
+  if (button) button.setAttribute("aria-disabled", "true");
+
+  try {
+    const response = await fetch(form.getAttribute("action"), {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+    });
+    if (!response.ok) throw new Error("Refresh failed");
+    const data = await response.json();
+    if (!data.ok) throw new Error("Refresh rejected");
+
+    const doc = await fetchPage(window.location.pathname + window.location.search);
+    const nextListings = doc.querySelector("#listings-section");
+    const liveListings = document.querySelector("#listings-section");
+    if (nextListings && liveListings) {
+      liveListings.replaceWith(nextListings);
+    }
+
+    const nextSources = doc.querySelector("#sources");
+    const liveSources = document.querySelector("#sources");
+    if (nextSources && liveSources) {
+      liveSources.replaceWith(nextSources);
+    }
+
+    setNotice(REFRESH_MESSAGES[data.outcome] || REFRESH_MESSAGES.complete);
+  } catch {
+    setNotice(REFRESH_MESSAGES.failed);
+  } finally {
+    document.querySelector("#sources")?.removeAttribute("aria-busy");
+    document.querySelector("#listings-section")?.removeAttribute("aria-busy");
+    if (button && button.isConnected) button.removeAttribute("aria-disabled");
+    refreshing = false;
+  }
+}
+
+document.addEventListener("click", (event) => {
+  if (!isPlainPrimaryClick(event)) return;
+
+  const loadMore = event.target.closest("#load-more");
+  if (loadMore) {
+    event.preventDefault();
+    handleLoadMore(loadMore);
+    return;
+  }
+
+  const resetLink = event.target.closest("form.filters .actions a");
+  if (resetLink) {
+    event.preventDefault();
+    const filterForm = resetLink.closest("form.filters");
+    if (filterForm) {
+      syncFilterControls(filterForm, new URLSearchParams());
+    }
+    loadListingsView(resetLink.getAttribute("href"), { pushState: true });
+  }
+});
+
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement)) return;
+
+  if (form.matches("form.filters")) {
+    event.preventDefault();
+    const action = form.getAttribute("action") || window.location.pathname;
+    const params = new URLSearchParams();
+    for (const [key, value] of new FormData(form).entries()) {
+      if (!value) continue;
+      if (key === "sort" && value === "newest") continue;
+      params.set(key, value);
+    }
+    const query = params.toString();
+    const targetUrl = query ? `${action}?${query}` : action;
+    loadListingsView(targetUrl, { pushState: true });
+    return;
+  }
+
+  const actionPath = form.getAttribute("action");
+  if (actionPath === "/applied" || actionPath === "/save") {
+    const card = form.closest(".listing");
+    if (card) {
+      event.preventDefault();
+      handleListingAction(form, card, event.submitter);
+    }
+    return;
+  }
+
+  if (actionPath === "/resume" && form.closest("#resume")) {
+    event.preventDefault();
+    handleResumeSubmit(form, event.submitter);
+    return;
+  }
+
+  if (actionPath === "/refresh") {
+    event.preventDefault();
+    handleRefreshSubmit(form, event.submitter);
+  }
+});
+
+window.addEventListener("popstate", () => {
+  if (!document.querySelector("#listings-section")) return;
+  loadListingsView(window.location.pathname + window.location.search, {
+    pushState: false,
+    syncForm: true,
+  });
 });

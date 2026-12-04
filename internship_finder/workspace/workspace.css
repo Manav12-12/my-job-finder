@@ -57,6 +57,7 @@ section { margin-block: 1.25rem 2rem; }
 .filters, .source-grid { display: grid; gap: .85rem; }
 .filters { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; }
 .filters .search { grid-column: span 2; }
+.filters label, .filters .actions { min-width: 0; }
 button, .button, input, select, textarea {
   border: 1px solid var(--border);
   border-radius: .45rem;
@@ -65,8 +66,10 @@ button, .button, input, select, textarea {
   font: inherit;
   padding: .56rem .78rem;
   min-height: 44px;
+  max-width: 100%;
 }
-input, select, textarea { display: block; width: 100%; margin-top: .25rem; }
+input, select, textarea { display: block; width: 100%; min-width: 0; margin-top: .25rem; }
+select { text-overflow: ellipsis; }
 textarea { resize: vertical; margin-top: .4rem; }
 #resume h2 { margin-bottom: .85rem; }
 button, .button { cursor: pointer; color: var(--accent); font-weight: 650; }
@@ -76,8 +79,10 @@ button:hover, .button:hover { border-color: var(--accent); }
 .primary:hover { background: #e8ccff; }
 .actions, .tags { gap: .5rem; }
 .tags { margin-bottom: .7rem; }
-.tags span { border: 1px solid var(--border); border-radius: 1rem; font-size: .875rem; padding: .13rem .55rem; }
+.tags span { border: 1px solid var(--border); border-radius: 1rem; font-size: .875rem; padding: .13rem .55rem; max-width: 100%; overflow-wrap: anywhere; }
 .tags .type { background: #392354; color: #ecd7ff; }
+.tags .experience { background: #232a46; color: #d5e4ff; }
+.tags .pay { background: #1e352b; color: #c7f7de; }
 .tags .eligibility { background: #272044; color: #ded5ff; }
 .tags .current { background: #2d2340; color: var(--accent); }
 .tags .attention { background: #493823; color: var(--amber); }
@@ -112,11 +117,12 @@ dd ul { margin: .25rem 0; padding-left: 1.3rem; }
 .notice { border-left: 3px solid var(--accent); padding-left: .75rem; }
 .schedule { margin-bottom: 1rem; }
 .schedule dl, .source dl { display: grid; grid-template-columns: auto 1fr; gap: .4rem .85rem; }
-.schedule dd, .source dd { margin: 0; }
+.schedule dd, .source dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .source-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); }
 
 @media (max-width: 42rem) {
   .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .filters .actions { grid-column: 1 / -1; }
   nav a { padding-inline: .45rem; }
 }
 @media (max-width: 24rem) {

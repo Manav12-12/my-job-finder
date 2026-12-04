@@ -14,7 +14,7 @@ from threading import Thread
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
-from internship_finder.web import CatalogHandler, CatalogServer, PAGE_SIZE, Product
+from internship_finder.web import CatalogHandler, CatalogServer, PAGE_SIZE, Product, form_destination
 
 
 JOB = "https://example.org/jobs/"
@@ -76,9 +76,11 @@ class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.product = self.enterContext(fixture())
 
-    def request(self, path, form=None, origin=f"http://{HOST}"):
+    def request(self, path, form=None, origin=f"http://{HOST}", accept=None):
         method = "GET" if form is None else "POST"
         request = f"{method} {path} HTTP/1.0\r\nHost: {HOST}\r\n"
+        if accept:
+            request += f"Accept: {accept}\r\n"
         body = "" if form is None else urlencode(form)
         if form is not None:
             request += (f"Origin: {origin}\r\nContent-Length: {len(body)}\r\n"
@@ -113,7 +115,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('href="/internships" aria-current="page"', html)
         self.assertIn("Python internship", html)
         self.assertIn("Python apprenticeship", html)
-        self.assertEqual(html.count('<article class="listing">'), 2)
+        self.assertEqual(html.count('<article class="listing"'), 2)
         status, headers, _ = self.request("/apprenticeships?q=Python")
         self.assertEqual(status, 302)
         self.assertIn("Location: /internships?q=Python", headers)
@@ -129,8 +131,8 @@ class WorkspaceTests(unittest.TestCase):
         link = unescape(re.search(r'id="load-more" href="([^"]+)"', first)[1])
         self.assertIn("q=Python&eligibility=india&after=", link)
         second = self.page(link)
-        self.assertEqual(first.count('<article class="listing">'), PAGE_SIZE)
-        self.assertEqual(second.count('<article class="listing">'), 4)
+        self.assertEqual(first.count('<article class="listing"'), PAGE_SIZE)
+        self.assertEqual(second.count('<article class="listing"'), 4)
         self.assertNotIn("Python restricted", first + second)
         ids = re.findall(r"Python engineer (\d+)</a>", first + second)
         order = [*reversed(range(3, PAGE_SIZE + 3)), 2, 1, 0]
@@ -166,6 +168,318 @@ class WorkspaceTests(unittest.TestCase):
         last, due = re.findall(r'<time datetime="([^"]+)"', html)[:2]
         self.assertEqual(datetime.fromisoformat(due) - datetime.fromisoformat(last), timedelta(hours=48))
         self.assertNotIn("Built services in Python.", html)
+
+    def test_apply_link_opens_in_new_tab(self):
+        with self.product.store() as store:
+            store.refresh("fixture", [
+                dict(url=JOB + "direct", title="Direct Apply Role",
+                     apply_url="https://apply.example.org/role/1"),
+                dict(url=JOB + "fallback-apply", title="Fallback Apply Role"),
+            ])
+        html = self.page("/jobs")
+        self.assertIn(
+            'href="https://apply.example.org/role/1" target="_blank" rel="noopener noreferrer">Apply on source</a>',
+            html,
+        )
+        self.assertIn(
+            f'href="{JOB}fallback-apply" target="_blank" rel="noopener noreferrer">Apply on source</a>',
+            html,
+        )
+
+    def test_mark_applied_auto_saves_and_json_api_contract(self):
+        url = JOB + "14"
+        # JSON POST /applied sets both applied and saved
+        status, headers, body = self.request(
+            "/applied",
+            {"url": url, "applied": "1", "return_to": "/jobs"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Content-Type: application/json", headers)
+        self.assertEqual(json.loads(body), {"ok": True, "url": url, "applied": True, "saved": True})
+
+        saved_html = self.page("/saved")
+        self.assertIn('id="listings-section"', saved_html)
+        self.assertIn(f'data-url="{url}" data-applied="1" data-saved="1"', saved_html)
+        self.assertIn('<span class="applied-status current">Applied</span>', saved_html)
+        self.assertIn("Remove saved listing", saved_html)
+        self.assertIn("Undo applied", saved_html)
+
+        # Undoing applied via JSON keeps saved intact
+        status, _, body = self.request(
+            "/applied",
+            {"url": url, "applied": "0"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "url": url, "applied": False, "saved": True})
+        saved_html = self.page("/saved")
+        self.assertIn(f'data-url="{url}" data-applied="0" data-saved="1"', saved_html)
+        self.assertIn('<span class="applied-status">Not applied</span>', saved_html)
+
+        # Removing saved via JSON clears saved
+        status, _, body = self.request(
+            "/save",
+            {"url": url, "saved": "0"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "url": url, "applied": False, "saved": False})
+        self.assertNotIn("Python engineer 14", self.page("/saved"))
+
+        # Unknown listing returns 404 JSON
+        status, _, body = self.request(
+            "/applied",
+            {"url": JOB + "does-not-exist", "applied": "1"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse(json.loads(body)["ok"])
+
+        # Cross-origin JSON POST is still rejected with 403
+        status, _, _ = self.request(
+            "/applied",
+            {"url": url, "applied": "1"},
+            origin="https://evil.example.org",
+            accept="application/json",
+        )
+        self.assertEqual(status, 403)
+
+        # Standard non-JSON POST /applied still auto-saves and returns 303
+        status, headers, _ = self.request("/applied", {"url": url, "applied": "1", "return_to": "/jobs"})
+        self.assertEqual(status, 303)
+        self.assertIn("Location: /jobs", headers)
+        self.assertIn("Python engineer 14", self.page("/saved"))
+
+    def test_resume_and_refresh_json_and_form_responses(self):
+        # Resume JSON POST
+        status, headers, body = self.request(
+            "/resume",
+            {"resume": "Python, SQL, Docker", "return_to": "/jobs"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Content-Type: application/json", headers)
+        self.assertEqual(json.loads(body), {"ok": True})
+        self.assertEqual(self.product.read_resume(), "Python, SQL, Docker")
+
+        # Clearing resume shows fit prompt
+        status, _, body = self.request("/resume", {"resume": ""}, accept="application/json")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+        self.assertIn('class="fit-prompt"', self.page("/jobs"))
+
+        # Standard form POST /resume still returns 303
+        status, headers, _ = self.request("/resume", {"resume": "Python", "return_to": "/jobs"})
+        self.assertEqual(status, 303)
+        self.assertIn("Location: /jobs#resume", headers)
+
+        # Refresh JSON POST (set empty sources config so refresh completes cleanly offline)
+        self.product.config.write_text('{"sources": []}')
+        status, headers, body = self.request(
+            "/refresh",
+            {"return_to": "/"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Content-Type: application/json", headers)
+        self.assertEqual(json.loads(body), {"ok": True, "outcome": "complete"})
+
+        # Standard form POST /refresh still returns 303
+        status, headers, _ = self.request("/refresh", {"return_to": "/"})
+        self.assertEqual(status, 303)
+        self.assertIn("Location: /?refresh=complete#sources", headers)
+
+    def test_source_experience_pay_filters_badges_and_sorting(self):
+        with self.product.store() as store:
+            store.refresh("alpha:board-a", [
+                dict(
+                    url=JOB + "entry-paid",
+                    title="Junior Python Developer",
+                    employment="full-time",
+                    description="Paid $45/hr entry-level Python role.",
+                    published_at="2025-06-01T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "unpaid-intern",
+                    title="ML Research Intern",
+                    employment="internship",
+                    description="Unpaid summer research internship.",
+                    published_at="2025-06-02T10:00:00Z",
+                ),
+            ])
+            store.refresh("zeta:board-z", [
+                dict(
+                    url=JOB + "senior-high",
+                    title="Senior Backend Engineer",
+                    employment="full-time",
+                    description="Compensation: $180k/yr base salary.",
+                    published_at="2025-06-03T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "mid-unspec",
+                    title="Mid-level Systems Engineer",
+                    employment="full-time",
+                    description="Build distributed storage services.",
+                    published_at="2025-06-04T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "plain-role",
+                    title="Software Engineer",
+                    employment="full-time",
+                    description="Build customer-facing tools.",
+                    published_at="2025-06-05T10:00:00Z",
+                ),
+            ])
+
+        # Filter controls & labels
+        all_html = self.page("/")
+        self.assertIn('<option value="alpha:board-a">alpha:board-a</option>', all_html)
+        self.assertIn('<option value="zeta:board-z">zeta:board-z</option>', all_html)
+        self.assertIn('<option value="non-entry">Not entry level</option>', all_html)
+        self.assertIn('<select name="sort">', all_html)
+
+        # Badges appear when not unspecified
+        self.assertIn('<span class="experience">Entry level</span>', all_html)
+        self.assertIn('<span class="experience">Senior</span>', all_html)
+        self.assertIn('<span class="pay">$180k/yr</span>', all_html)
+        self.assertIn('<span class="pay">$45/hr</span>', all_html)
+        self.assertIn('<span class="pay attention">Unpaid</span>', all_html)
+
+        # Unspecified experience/pay listing renders no experience/pay badge
+        plain_page = self.page("/?q=customer-facing")
+        self.assertIn("Software Engineer", plain_page)
+        self.assertNotIn('class="experience"', plain_page)
+        self.assertNotIn('class="pay', plain_page)
+
+        # Filter by source
+        alpha_page = self.page("/?source=alpha%3Aboard-a")
+        self.assertIn("Junior Python Developer", alpha_page)
+        self.assertIn("ML Research Intern", alpha_page)
+        self.assertNotIn("Senior Backend Engineer", alpha_page)
+
+        # Filter by experience (entry-level and non-entry)
+        entry_page = self.page("/?source=alpha%3Aboard-a&experience=entry-level")
+        self.assertIn("Junior Python Developer", entry_page)
+        self.assertIn("ML Research Intern", entry_page)
+
+        non_entry_page = self.page("/?source=zeta%3Aboard-z&experience=non-entry")
+        self.assertIn("Senior Backend Engineer", non_entry_page)
+        self.assertIn("Mid-level Systems Engineer", non_entry_page)
+        self.assertIn("Software Engineer", non_entry_page)
+
+        non_entry_alpha = self.page("/?source=alpha%3Aboard-a&experience=non-entry")
+        self.assertNotIn("Junior Python Developer", non_entry_alpha)
+        self.assertNotIn("ML Research Intern", non_entry_alpha)
+
+        # Filter by pay
+        paid_page = self.page("/?pay=paid")
+        self.assertIn("Junior Python Developer", paid_page)
+        self.assertIn("Senior Backend Engineer", paid_page)
+        self.assertNotIn("ML Research Intern", paid_page)
+
+        unpaid_page = self.page("/?pay=unpaid")
+        self.assertIn("ML Research Intern", unpaid_page)
+        self.assertNotIn("Senior Backend Engineer", unpaid_page)
+
+        unspec_pay_page = self.page("/?source=zeta%3Aboard-z&pay=unspecified")
+        self.assertIn("Mid-level Systems Engineer", unspec_pay_page)
+        self.assertNotIn("Senior Backend Engineer", unspec_pay_page)
+
+        # Sort by source A-Z and Z-A
+        src_asc = self.page("/?sort=source&employment=full-time")
+        self.assertIn('<p class="meta">Source (A-Z)</p>', src_asc)
+        self.assertLess(src_asc.index("Junior Python Developer"), src_asc.index("Senior Backend Engineer"))
+
+        src_desc = self.page("/?sort=source-desc&employment=full-time")
+        self.assertIn('<p class="meta">Source (Z-A)</p>', src_desc)
+        self.assertLess(src_desc.index("Senior Backend Engineer"), src_desc.index("Junior Python Developer"))
+
+        # Sort by pay (highest first)
+        pay_sorted = self.page("/?sort=pay-desc")
+        self.assertIn('<p class="meta">Pay (highest first)</p>', pay_sorted)
+        self.assertLess(pay_sorted.index("Senior Backend Engineer"), pay_sorted.index("Junior Python Developer"))
+
+        # Sort by experience (entry level first vs senior first)
+        exp_asc = self.page("/?sort=experience&source=zeta%3Aboard-z")
+        self.assertIn('<p class="meta">Experience (entry level first)</p>', exp_asc)
+        self.assertLess(exp_asc.index("Mid-level Systems Engineer"), exp_asc.index("Senior Backend Engineer"))
+        self.assertLess(exp_asc.index("Senior Backend Engineer"), exp_asc.index("Software Engineer"))
+
+        exp_desc = self.page("/?sort=experience-desc&source=zeta%3Aboard-z")
+        self.assertIn('<p class="meta">Experience (senior first)</p>', exp_desc)
+        self.assertLess(exp_desc.index("Senior Backend Engineer"), exp_desc.index("Mid-level Systems Engineer"))
+        self.assertLess(exp_desc.index("Mid-level Systems Engineer"), exp_desc.index("Software Engineer"))
+
+        # Sort by oldest first
+        oldest = self.page("/?sort=oldest&source=zeta%3Aboard-z")
+        self.assertIn('<p class="meta">Oldest first</p>', oldest)
+        self.assertLess(oldest.index("Senior Backend Engineer"), oldest.index("Mid-level Systems Engineer"))
+        self.assertLess(oldest.index("Mid-level Systems Engineer"), oldest.index("Software Engineer"))
+
+        # Invalid sort mode returns 400
+        self.assertEqual(self.request("/jobs?sort=bogus")[0], 400)
+
+    def test_sort_pagination_and_form_destination(self):
+        with self.product.store() as store:
+            store.refresh("alpha:board", [
+                dict(
+                    url=f"{JOB}alpha-{index:02}",
+                    title=f"Alpha Role {index:02}",
+                    employment="full-time",
+                    description=f"Salary: ${100 + index}k/yr.",
+                    published_at=f"2025-07-{(index % 20) + 1:02}T10:00:00Z",
+                )
+                for index in range(8)
+            ])
+            store.refresh("beta:board", [
+                dict(
+                    url=f"{JOB}beta-{index:02}",
+                    title=f"Beta Role {index:02}",
+                    employment="full-time",
+                    description=f"Salary: ${200 + index}k/yr.",
+                    published_at=f"2025-08-{(index % 20) + 1:02}T10:00:00Z",
+                )
+                for index in range(8)
+            ])
+
+        # Paginate across sort=source
+        p1 = self.page("/jobs?sort=source&q=Role")
+        self.assertEqual(p1.count('<article class="listing"'), PAGE_SIZE)
+        link = unescape(re.search(r'id="load-more" href="([^"]+)"', p1)[1])
+        self.assertIn("sort=source", link)
+        p2 = self.page(link)
+        self.assertEqual(p2.count('<article class="listing"'), 4)
+        titles = re.findall(r"(?:Alpha|Beta) Role \d+", p1 + p2)
+        self.assertEqual(
+            titles,
+            [f"Alpha Role {i:02}" for i in range(8)] + [f"Beta Role {i:02}" for i in range(8)],
+        )
+
+        # Paginate across sort=pay-desc
+        pay_p1 = self.page("/jobs?sort=pay-desc&q=Role")
+        pay_link = unescape(re.search(r'id="load-more" href="([^"]+)"', pay_p1)[1])
+        self.assertIn("sort=pay-desc", pay_link)
+        pay_p2 = self.page(pay_link)
+        pay_titles = re.findall(r"(?:Alpha|Beta) Role \d+", pay_p1 + pay_p2)
+        self.assertEqual(
+            pay_titles,
+            [f"Beta Role {i:02}" for i in reversed(range(8))]
+            + [f"Alpha Role {i:02}" for i in reversed(range(8))],
+        )
+
+        # Mismatched cursor shape for sort=pay-desc returns 400
+        self.assertEqual(self.request('/jobs?sort=pay-desc&after=["2025-05-01","x"]')[0], 400)
+
+        # form_destination preserves new filters and non-default sort, omits default sort=newest
+        self.assertEqual(
+            form_destination("/jobs?source=alpha%3Aboard&experience=non-entry&pay=paid&sort=pay-desc"),
+            "/jobs?source=alpha%3Aboard&experience=non-entry&pay=paid&sort=pay-desc",
+        )
+        self.assertEqual(
+            form_destination("/jobs?q=Python&sort=newest"),
+            "/jobs?q=Python",
+        )
 
 
 @unittest.skipUnless(os.environ.get("WORKSPACE_CHROMIUM") == "1", "opt in with WORKSPACE_CHROMIUM=1")
@@ -233,3 +547,42 @@ class ChromiumWorkspaceTests(unittest.TestCase):
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
             expect(page.get_by_text("Every 48 hours")).to_be_visible()
             expect(page.get_by_text("Source outage")).to_be_visible()
+
+    def test_in_place_updates_without_full_reload_and_mobile_fit(self):
+        from playwright.sync_api import expect
+
+        with self.browser_page(viewport={"width": 390, "height": 844}, javascript=True) as (page, address):
+            page.goto(address + "/jobs")
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))
+            page.evaluate("window.__noReload = true")
+
+            first_card = page.locator(".listing").first
+            expect(first_card.get_by_role("link", name="Apply on source")).to_have_attribute("target", "_blank")
+            expect(first_card.get_by_role("link", name="Apply on source")).to_have_attribute(
+                "rel", "noopener noreferrer"
+            )
+
+            # Mark applied updates both Applied and Saved in-place without reload
+            first_card.get_by_role("button", name="Mark applied").click()
+            expect(first_card.get_by_role("button", name="Undo applied")).to_be_visible()
+            expect(first_card.get_by_role("button", name="Remove saved listing")).to_be_visible()
+            expect(first_card.locator(".applied-status")).to_have_text("Applied")
+            self.assertTrue(page.evaluate("window.__noReload === true"))
+
+            # Filter and reset in-place without reload
+            page.get_by_role("combobox", name="Sort by", exact=True).select_option("oldest")
+            page.get_by_role("button", name="Search", exact=True).click()
+            expect(page.locator("#listings-section .toolbar .meta")).to_have_text("Oldest first")
+            self.assertIn("sort=oldest", page.url)
+            self.assertTrue(page.evaluate("window.__noReload === true"))
+
+            page.get_by_role("link", name="Reset").click()
+            expect(page.locator("#listings-section .toolbar .meta")).to_have_text("Newest first")
+            self.assertTrue(page.evaluate("window.__noReload === true"))
+
+            # Resume update refreshes fit details in-place without reload
+            page.get_by_label("Resume text").fill("Python, SQL, Docker")
+            page.get_by_role("button", name="Save resume").click()
+            expect(page.locator("#page-status")).to_have_text("Resume saved and fit details updated.")
+            self.assertTrue(page.evaluate("window.__noReload === true"))
+            self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))

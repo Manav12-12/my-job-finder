@@ -17,6 +17,17 @@ from threading import Event, Thread
 from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
+from .classify import (
+    EXPERIENCE_FILTER_OPTIONS,
+    PAY_FILTER_OPTIONS,
+    SORT_OPTIONS,
+    apply_cursor,
+    experience_level,
+    matches_experience,
+    matches_pay,
+    pay_info,
+    sort_entries,
+)
 from .fit import assess
 from .sources import fetch
 from .storage import Store
@@ -38,6 +49,9 @@ FILTERS = {
     "category": "Category",
     "eligibility": "Eligibility",
     "employment": "Employment",
+    "source": "Source",
+    "experience": "Experience level",
+    "pay": "Pay",
     "applied": "Application status",
     "freshness": "Listing status",
 }
@@ -194,7 +208,14 @@ def option_label(value):
     return {
         "machine-learning": "AI / Machine learning",
         "bengaluru-hybrid": "Bengaluru hybrid",
+        "non-entry": "Not entry level",
     }.get(value, value.replace("-", " ").capitalize())
+
+
+def filter_option_label(key, value):
+    if key == "source":
+        return value
+    return option_label(value)
 
 
 def date_value(value):
@@ -244,7 +265,7 @@ def return_field(target):
 
 def fit_details(resume, description):
     if not resume.strip():
-        return '<p><a href="#resume">Add resume text to assess fit</a></p>'
+        return '<p class="fit-prompt"><a href="#resume">Add resume text to assess fit</a></p>'
     result = assess(resume, description)
     score = result["score"]
     heading = f"Fit details · {score:.0%} matched" if score is not None else "Fit details · Unknown"
@@ -295,20 +316,31 @@ def listing(job, resume, target, now):
         valid_apply = apply_parts.scheme in {"http", "https"} and apply_parts.hostname
     except ValueError:
         valid_apply = False
-    apply_link = f'<a class="button primary" href="{escape(apply_url) if valid_apply else url}" rel="noreferrer">Apply on source</a>'
+    apply_link = (
+        f'<a class="button primary" href="{escape(apply_url) if valid_apply else url}" '
+        'target="_blank" rel="noopener noreferrer">Apply on source</a>'
+    )
     date, date_kind = publication(job)
     employment = option_label(employment_group(job.get("employment")) or "job")
     eligibility = option_label(job.get("eligibility") or "uncertain")
     state = listing_state(job, now)
     category = option_label(job["category"]) if job.get("category") else ""
-    tags = [
-        ("type", employment),
+    experience = experience_level(job)
+    pay = pay_info(job)
+    tags = [("type", employment)]
+    if category:
+        tags.append(("", category))
+    if experience != "unspecified":
+        tags.append(("experience", option_label(experience)))
+    if pay["status"] != "unspecified" and pay["label"]:
+        pay_kind = "pay" if pay["status"] == "paid" else "pay attention"
+        tags.append((pay_kind, pay["label"]))
+    tags.extend([
         ("eligibility", f"Eligibility: {eligibility}"),
         ("current" if state == "current" else "attention", option_label(state)),
-        ("current" if job["applied"] else "", "Applied" if job["applied"] else "Not applied"),
-    ]
-    if category:
-        tags.insert(1, ("", category))
+        ("applied-status current" if job["applied"] else "applied-status",
+         "Applied" if job["applied"] else "Not applied"),
+    ])
     badges = "".join(f'<span class="{kind}">{escape(label)}</span>' for kind, label in tags)
     actions = []
     for field, endpoint, positive, negative in (
@@ -321,7 +353,7 @@ def listing(job, resume, target, now):
           <button name="{field}" value="{int(not value)}">{negative if value else positive}</button>
         </form>""")
     return f"""
-<article class="listing">
+<article class="listing" data-url="{url}" data-applied="{int(bool(job['applied']))}" data-saved="{int(bool(job['saved']))}">
   <div class="tags">{badges}</div>
   <h3 tabindex="-1"><a href="{url}" rel="noreferrer">{title}</a></h3>
   <p class="meta">{company}{' · ' + location if location else ''}</p>
@@ -417,53 +449,83 @@ def catalog_section(jobs, resume, path, query, now):
         jobs = [job for job in jobs if job.get("employment") not in INTERNSHIP_TYPES]
     selected = {key: query.get(key, [""])[0] for key in FILTERS}
     selected["employment"] = employment_group(selected["employment"])
+    sort = query.get("sort", ["newest"])[0] or "newest"
+    if sort not in SORT_OPTIONS:
+        raise ValueError("Invalid sort mode")
     search = query.get("q", [""])[0]
     terms = search.casefold().split()
     options = {
         key: {str(job[key]) for job in jobs if job.get(key)}
         for key in ("category", "eligibility", "employment")
     }
+    options["source"] = {source for job in jobs for source in job.get("sources", ()) if source}
     statuses = {"current", "stale"}
     options["employment"] = {employment_group(value) for value in options["employment"]}
     if path == "/saved":
         statuses.add("expired")
     options.update(applied={"applied", "not-applied"}, freshness=statuses)
+    ordered_options = {
+        "experience": EXPERIENCE_FILTER_OPTIONS,
+        "pay": PAY_FILTER_OPTIONS,
+    }
     controls = []
     for key, label in FILTERS.items():
-        values = options[key] | ({selected[key]} if selected[key] else set())
+        if key in ordered_options:
+            values = list(ordered_options[key])
+            if selected[key] and selected[key] not in values:
+                values.append(selected[key])
+        else:
+            values = sorted(options[key] | ({selected[key]} if selected[key] else set()))
         choices = ['<option value="">Any</option>']
-        for value in sorted(values):
+        for value in values:
             active = " selected" if value == selected[key] else ""
-            choices.append(f'<option value="{escape(value)}"{active}>{escape(option_label(value))}</option>')
+            choices.append(
+                f'<option value="{escape(value)}"{active}>{escape(filter_option_label(key, value))}</option>'
+            )
         controls.append(f'<label>{label}<select name="{key}">{"".join(choices)}</select></label>')
+    sort_choices = "".join(
+        f'<option value="{escape(key)}"{" selected" if key == sort else ""}>{escape(label)}</option>'
+        for key, label in SORT_OPTIONS.items()
+    )
+    controls.append(f'<label>Sort by<select name="sort">{sort_choices}</select></label>')
 
-    results = []
+    matched = []
     for job in jobs:
-        fields = {**job, "employment": employment_group(job.get("employment")),
-                  "applied": "applied" if job["applied"] else "not-applied",
-                  "freshness": listing_state(job, now)}
-        if any(value and fields.get(key) != value for key, value in selected.items()):
+        fields = {
+            **job,
+            "employment": employment_group(job.get("employment")),
+            "applied": "applied" if job["applied"] else "not-applied",
+            "freshness": listing_state(job, now),
+        }
+        if any(
+            value and fields.get(key) != value
+            for key, value in selected.items()
+            if key not in {"source", "experience", "pay"}
+        ):
+            continue
+        if selected["source"] and selected["source"] not in job.get("sources", ()):
+            continue
+        if selected["experience"] and not matches_experience(job, selected["experience"]):
+            continue
+        if selected["pay"] and not matches_pay(job, selected["pay"]):
             continue
         searchable = " ".join(str(job.get(key, "")) for key in (
             "title", "company", "location", "description", "category", "eligibility", "employment"
         )).casefold()
         if all(term in searchable for term in terms):
-            results.append((listing_key(job), job))
+            matched.append(job)
 
-    results.sort(key=lambda row: row[0], reverse=True)
+    results = sort_entries(matched, sort, publication)
     filters = {key: value for key, value in {"q": search, **selected}.items() if value}
+    if sort != "newest":
+        filters["sort"] = sort
     first = page_url(path, filters)
     after = query.get("after", [""])[0]
-    target = first
-    if after:
-        cursor = json.loads(after)
-        if not isinstance(cursor, list) or len(cursor) != 2 or not all(isinstance(key, str) for key in cursor):
-            raise ValueError("Invalid listing cursor")
-        results = [(key, job) for key, job in results if key < tuple(cursor)]
-        target = page_url(path, {**filters, "after": after})
+    results, cursor_fn = apply_cursor(results, sort, after)
+    target = page_url(path, {**filters, "after": after}) if after else first
     next_link = ""
     if len(results) > PAGE_SIZE:
-        cursor = json.dumps(results[PAGE_SIZE - 1][0], separators=(",", ":"))
+        cursor = cursor_fn(results[PAGE_SIZE - 1])
         next_page = escape(page_url(path, {**filters, "after": cursor}))
         next_link = f'<a class="button" id="load-more" href="{next_page}">Load more</a>'
     cards = "".join(listing(job, resume, target, now) for _, job in results[:PAGE_SIZE])
@@ -476,8 +538,8 @@ def catalog_section(jobs, resume, path, query, now):
     <div class="actions"><button class="primary">Search</button><a href="{path}">Reset</a></div>
   </form>
 </section>
-<section aria-labelledby="listings-heading">
-  <div class="toolbar"><h2 id="listings-heading">Listings</h2><p class="meta">Newest first</p></div>
+<section id="listings-section" aria-labelledby="listings-heading">
+  <div class="toolbar"><h2 id="listings-heading">Listings</h2><p class="meta">{escape(SORT_OPTIONS[sort])}</p></div>
   <div id="listing-results">{cards}</div>
   {'' if cards else '<p class="panel">No listings match this search.</p>'}
   <div class="actions pagination">{previous}{next_link}</div>
@@ -534,8 +596,12 @@ def form_destination(target):
     if parts.path not in WORKSPACE_PATHS or parts.scheme or parts.netloc or not target.startswith("/"):
         raise ValueError("Invalid return route")
     query = parse_qs(parts.query, max_num_fields=32)
-    return page_url(parts.path, {key: values[0] for key, values in query.items()
-                                 if key in {*FILTERS, "q", "after"}})
+    allowed = {
+        key: values[0]
+        for key, values in query.items()
+        if key in {*FILTERS, "q", "sort", "after"} and not (key == "sort" and values[0] == "newest")
+    }
+    return page_url(parts.path, allowed)
 
 
 class CatalogHandler(BaseHTTPRequestHandler):
@@ -566,6 +632,10 @@ class CatalogHandler(BaseHTTPRequestHandler):
     def valid_host(self):
         hosts = self.headers.get_all("Host", [])
         return len(hosts) == 1 and hosts[0] in self.server.hosts
+
+    def wants_json(self):
+        accept = ",".join(self.headers.get_all("Accept", []))
+        return "application/json" in accept.lower()
 
     def do_GET(self):
         if not self.valid_host():
@@ -633,6 +703,8 @@ class CatalogHandler(BaseHTTPRequestHandler):
             return
 
         product = self.server.product
+        as_json = self.wants_json()
+        payload = None
         try:
             fields = self.parse_form()
             location = form_destination(fields.get("return_to", "/sources" if self.path == "/refresh" else "/"))
@@ -644,19 +716,40 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 with product.store() as store:
                     update = store.set_applied if field == "applied" else store.set_saved
                     update(fields["url"], value)
+                    state = store.get_job_state(fields["url"])
+                if state is None:
+                    if as_json:
+                        self.respond(
+                            HTTPStatus.NOT_FOUND,
+                            json.dumps({"ok": False, "error": "Listing not found"}),
+                            content_type="application/json",
+                        )
+                        return
+                else:
+                    payload = {
+                        "ok": True,
+                        "url": state["url"],
+                        "applied": state["applied"],
+                        "saved": state["saved"],
+                    }
             elif self.path == "/resume":
                 product.save_resume(fields["resume"])
                 location += "#resume"
+                payload = {"ok": True}
             else:
                 destination = "/" if location == "/" else "/sources"
                 outcome = refresh_safely(product, force=True)
                 location = page_url(destination, {"refresh": outcome}) + "#sources"
+                payload = {"ok": True, "outcome": outcome}
         except (KeyError, ValueError):
             self.respond(HTTPStatus.BAD_REQUEST, "Invalid form")
             return
         except (OSError, sqlite3.Error):
             logging.exception("Could not update local data")
             self.respond(HTTPStatus.INTERNAL_SERVER_ERROR, "Could not update local data")
+            return
+        if as_json:
+            self.respond(HTTPStatus.OK, json.dumps(payload), content_type="application/json")
             return
         self.respond(HTTPStatus.SEE_OTHER, location=location)
 
