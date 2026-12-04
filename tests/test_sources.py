@@ -621,6 +621,8 @@ class SourcesTest(unittest.TestCase):
         jobs, _ = self.fetch_rows("json", [spam_rows + legit_rows], url=URL, authorized=True)
         self.assertEqual([j["url"] for j in jobs], [row["url"] for row in legit_rows])
         self.assertTrue(_is_low_quality("AI Trainer", "Example", ""))
+        self.assertTrue(_is_low_quality("AI QA Trainer – LLM Evaluation", "Example", ""))
+        self.assertTrue(_is_low_quality("Trainer - Cyber Security (Freelance)", "Example", ""))
         self.assertFalse(_is_low_quality("Model Training Intern", "Together AI", "Optimize distributed training."))
 
     def test_broadened_role_patterns_and_generic_intern_fallback(self):

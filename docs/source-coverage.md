@@ -2,7 +2,7 @@
 
 ## Bundled internship feeds
 
-The bundled registry enables 107 sources, with separate entries for the India and global InternScan feeds and one entry for all Himalayas queries.
+The bundled registry enables 106 sources, with separate entries for the India and global InternScan feeds and one entry for all Himalayas queries.
 The bundled `sources.json` filters keep AI, machine learning, and cybersecurity roles with worldwide, India, Bengaluru hybrid, or uncertain eligibility, and include `unspecified` employment alongside internships, apprenticeships, part-time, and contract roles so legitimate remote and internship postings without explicit employment tags are retained.
 
 - **Unstop public API** queries `https://unstop.com/api/public/opportunity/search-result` for internships.

@@ -138,13 +138,12 @@ button.is-applied:hover {
 .listing {
   border-left: 3px solid #9965c9;
   background: linear-gradient(112deg, #20142e, var(--panel) 45%);
-  transition: transform .16s ease, border-color .16s ease, box-shadow .16s ease, background .16s ease;
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
   cursor: pointer;
 }
 .listing:hover {
   border-color: #7c58a6;
   box-shadow: 0 .45rem 1.35rem #08040e88;
-  transform: translateY(-1px);
 }
 .listing:focus-within {
   border-color: #9e73d4;
@@ -168,7 +167,6 @@ button.is-applied:hover {
     0 0 0 1px #d7b0ff88,
     0 .7rem 1.9rem #090312b8,
     -4px 0 1.25rem #c084fc55;
-  transform: translateY(-1px);
 }
 .listing[data-saved="1"][data-selected="1"],
 .listing[data-saved="1"].is-selected {
@@ -270,6 +268,5 @@ dd ul { margin: .25rem 0; padding-left: 1.3rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   button, .button, .listing, #workspace-toast { transition: none; }
-  .listing:hover, .listing[data-selected="1"], .listing.is-selected { transform: none; }
   .listing.just-updated { animation: none; }
 }

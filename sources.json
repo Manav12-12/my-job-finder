@@ -68,7 +68,6 @@
     {"type": "greenhouse", "board": "intercom", "company": "intercom"},
     {"type": "greenhouse", "board": "cockroachlabs", "company": "cockroachlabs"},
     {"type": "greenhouse", "board": "groww", "company": "groww"},
-    {"type": "greenhouse", "board": "abnormalsecurity", "company": "abnormalsecurity"},
     {"type": "greenhouse", "board": "expel", "company": "expel"},
     {"type": "greenhouse", "board": "corelight", "company": "corelight"},
     {"type": "greenhouse", "board": "netskope", "company": "netskope"},

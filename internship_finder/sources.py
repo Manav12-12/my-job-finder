@@ -72,7 +72,8 @@ GENERIC_INTERN_TITLE = re.compile(
 )
 LOW_QUALITY_TITLE = re.compile(
     r"\b(?:"
-    r"(?:ai|llm|gen\s*ai|generative\s+ai)(?:\s+model)?\s+trainers?|"
+    r"(?:ai|llm|gen\s*ai|generative\s+ai)(?:\s+[\w&/+-]+){0,3}\s+trainers?|"
+    r"trainers?\s*[-–—:]\s*(?:ai|ml|cyber\s*security|data\s+science)\b|"
     r"(?:ai\s+data|data|ai|llm|search\s+quality|response)\s+raters?|"
     r"(?:(?:ai\s+)?data|ai|image|text|video|audio)\s+(?:annotators?|labell?ers?)|"
     r"(?:(?:ai|llm)\s+)?prompt\s+writers?|"
