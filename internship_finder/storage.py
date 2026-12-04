@@ -157,12 +157,22 @@ class Store:
         return list(listings.values())
 
     def set_applied(self, url: str, applied: bool) -> None:
-        """Update the manual application status of a known listing."""
+        """Update the manual application status of a known listing.
+
+        Marking a listing applied also marks it saved; unmarking leaves saved intact.
+        """
+        canonical = _canonical_url(url)
         with self._connection as connection:
-            connection.execute(
-                "UPDATE jobs SET applied = ? WHERE url = ?",
-                (int(bool(applied)), _canonical_url(url)),
-            )
+            if applied:
+                connection.execute(
+                    "UPDATE jobs SET applied = 1, saved = 1 WHERE url = ?",
+                    (canonical,),
+                )
+            else:
+                connection.execute(
+                    "UPDATE jobs SET applied = 0 WHERE url = ?",
+                    (canonical,),
+                )
 
     def set_saved(self, url: str, saved: bool) -> None:
         """Update the bookmark status of a known listing."""
@@ -171,6 +181,21 @@ class Store:
                 "UPDATE jobs SET saved = ? WHERE url = ?",
                 (int(bool(saved)), _canonical_url(url)),
             )
+
+    def get_job_state(self, url: str) -> dict | None:
+        """Return canonical URL and applied/saved flags for a known listing, or None."""
+        canonical = _canonical_url(url)
+        row = self._connection.execute(
+            "SELECT url, applied, saved FROM jobs WHERE url = ?",
+            (canonical,),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "url": row["url"],
+            "applied": bool(row["applied"]),
+            "saved": bool(row["saved"]),
+        }
 
     def sources(self) -> list[dict]:
         """Return refresh outcomes and counts, with no count before a first success."""

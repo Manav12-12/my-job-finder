@@ -108,3 +108,46 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(store.jobs()[0]["first_seen"], first_seen)
             self.assertEqual({row["source"]: row["count"] for row in store.sources()},
                              {"one": 1, "three": None, "two": 2})
+
+    def test_set_applied_auto_saves_and_preserves_independent_unsets(self):
+        with self.open_store() as store:
+            store.refresh("example", [JOB])
+            tracked_url = f"{URL}/?utm_source=feed"
+
+            self.assertEqual(
+                store.get_job_state(tracked_url),
+                {"url": URL, "applied": False, "saved": False},
+            )
+            self.assertIsNone(store.get_job_state("https://example.org/jobs/unknown"))
+
+            # Marking an unsaved listing applied sets both applied and saved
+            store.set_applied(tracked_url, True)
+            self.assertEqual(
+                store.get_job_state(tracked_url),
+                {"url": URL, "applied": True, "saved": True},
+            )
+            saved, = store.saved_jobs()
+            self.assertEqual(saved["url"], URL)
+            self.assertTrue(saved["applied"])
+            self.assertTrue(saved["saved"])
+
+            # Undoing applied clears only applied and preserves saved
+            store.set_applied(tracked_url, False)
+            self.assertEqual(
+                store.get_job_state(URL),
+                {"url": URL, "applied": False, "saved": True},
+            )
+            saved, = store.saved_jobs()
+            self.assertFalse(saved["applied"])
+            self.assertTrue(saved["saved"])
+
+            # Re-applying and then removing saved clears only saved and preserves applied
+            store.set_applied(URL, True)
+            store.set_saved(tracked_url, False)
+            self.assertEqual(
+                store.get_job_state(URL),
+                {"url": URL, "applied": True, "saved": False},
+            )
+            self.assertEqual(store.saved_jobs(), [])
+            self.assertTrue(store.jobs()[0]["applied"])
+            self.assertFalse(store.jobs()[0]["saved"])
