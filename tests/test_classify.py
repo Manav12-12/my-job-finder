@@ -1,4 +1,4 @@
-"""Unit tests for experience classification, pay extraction, and catalog sorting."""
+"""Unit tests for experience classification, pay extraction, remote detection, and catalog sorting."""
 
 import json
 import unittest
@@ -9,6 +9,7 @@ from internship_finder.classify import (
     SORT_OPTIONS,
     apply_cursor,
     experience_level,
+    is_remote_listing,
     matches_experience,
     matches_pay,
     pay_info,
@@ -29,6 +30,14 @@ class ExperienceClassificationTests(unittest.TestCase):
         )
         self.assertEqual(
             experience_level({"experience": "ENTRY_LEVEL", "title": "Staff Engineer"}),
+            "entry-level",
+        )
+        self.assertEqual(
+            experience_level({"experience": "PHD", "title": "Software Intern", "employment": "internship"}),
+            "phd",
+        )
+        self.assertEqual(
+            experience_level({"experience_level": "entry-level", "title": "ML Research Intern (PhD)"}),
             "entry-level",
         )
         # Invalid or empty explicit value falls back to normal heuristics.
@@ -98,6 +107,167 @@ class ExperienceClassificationTests(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(experience_level({"title": title}), "senior")
 
+    def test_phd_doctoral_postdoc_classification(self):
+        phd_jobs = [
+            {"title": "ML Research Intern (PhD)", "employment": "internship"},
+            {"title": "ML Research Intern (PhD)"},
+            {"title": "PhD Research Scientist Intern", "employment": "internship"},
+            {"title": "Economics Research Expert - PhD - AI Trainer", "employment": "contract"},
+            {"title": "ML Engineer (MSc. or PhD)"},
+            {"title": "Ph.D. Applied Scientist Intern", "employment": "internship"},
+            {"title": "Doctoral Research Intern - NLP", "employment": "internship"},
+            {"title": "Doctorate AI Researcher", "employment": "contract"},
+            {"title": "Postdoc Fellow, Computational Biology"},
+            {"title": "Postdoctoral Researcher in Robotics", "employment": "contract"},
+            {"title": "Post-doc ML Scientist"},
+            {
+                "title": "Research Intern",
+                "employment": "internship",
+                "description": "Currently pursuing a PhD in Machine Learning or related field.",
+            },
+            {
+                "title": "Applied Science Intern",
+                "employment": "internship",
+                "description": "Must be enrolled in a Ph.D. program in Computer Science.",
+            },
+            {
+                "title": "AI Researcher",
+                "description": "PhD required in Economics, Statistics, or Mathematics.",
+            },
+            {
+                "title": "Research Scientist",
+                "description": "Doctoral degree required for this role.",
+            },
+            {
+                "title": "Research Engineer",
+                "description": "PhD in Computer Science, Statistics, or Math is required.",
+            },
+            {
+                "title": "Research Scientist",
+                "description": "Minimum qualifications: PhD in Machine Learning.",
+            },
+            {
+                "title": "Research Intern",
+                "employment": "internship",
+                "description": "Open to PhD candidates working on reinforcement learning.",
+            },
+            {
+                "title": "Research Intern",
+                "employment": "internship",
+                "description": "Pursuing an MS or PhD in Natural Language Processing.",
+            },
+        ]
+        for job in phd_jobs:
+            with self.subTest(job=job):
+                self.assertEqual(experience_level(job), "phd")
+
+    def test_bs_ms_phd_and_preferred_not_misclassified_as_phd(self):
+        cases = [
+            (
+                {"title": "Software Engineering Intern (BS/MS/PhD)", "employment": "internship"},
+                "entry-level",
+            ),
+            (
+                {
+                    "title": "Research Intern",
+                    "employment": "internship",
+                    "description": "Currently pursuing a BS, MS, or PhD in Computer Science.",
+                },
+                "entry-level",
+            ),
+            (
+                {
+                    "title": "Research Intern",
+                    "employment": "internship",
+                    "description": "Enrolled in a B.S., M.S., or Ph.D. program in EE or CS.",
+                },
+                "entry-level",
+            ),
+            (
+                {
+                    "title": "ML Intern",
+                    "employment": "internship",
+                    "description": "Pursuing a Bachelor's, Master's, or PhD degree in CS.",
+                },
+                "entry-level",
+            ),
+            (
+                {
+                    "title": "Software Engineer",
+                    "description": "BS, MS, or PhD in Computer Science required.",
+                },
+                "unspecified",
+            ),
+            (
+                {
+                    "title": "Software Engineer",
+                    "description": "Undergraduate, Master's, or PhD students welcome.",
+                },
+                "unspecified",
+            ),
+            (
+                {
+                    "title": "Software Engineer",
+                    "description": "PhD preferred in Machine Learning.",
+                },
+                "unspecified",
+            ),
+            (
+                {
+                    "title": "Software Engineer",
+                    "description": "BS in CS required. PhD is a plus.",
+                },
+                "unspecified",
+            ),
+            (
+                {
+                    "title": "Software Engineer",
+                    "description": "PhD in CS preferred, Python is required.",
+                },
+                "unspecified",
+            ),
+            (
+                {
+                    "title": "Software Engineer",
+                    "description": "Collaborate with PhD researchers and mentor PhD interns.",
+                },
+                "unspecified",
+            ),
+            (
+                {
+                    "title": "ML Engineer",
+                    "description": "BS, MS, or PhD in CS required. 5+ years of production ML experience.",
+                },
+                "senior",
+            ),
+        ]
+        for job, expected in cases:
+            with self.subTest(job=job):
+                self.assertEqual(experience_level(job), expected)
+
+    def test_expert_title_classification(self):
+        cases = [
+            ({"title": "AI Domain Expert"}, "senior"),
+            (
+                {
+                    "title": "Finance Expert - AI Trainer",
+                    "description": "No prior experience required; 0-2 years of experience.",
+                },
+                "senior",
+            ),
+            ({"title": "Subject Matter Expert"}, "senior"),
+            ({"title": "Economics Research Expert - PhD - AI Trainer"}, "phd"),
+            ({"title": "Junior AI Expert"}, "entry-level"),
+            ({"title": "Entry-Level Data Expert"}, "entry-level"),
+            ({"title": "Domain Expert Intern"}, "entry-level"),
+            ({"title": "Domain Expert", "employment": "internship"}, "entry-level"),
+            ({"title": "Mid-Level Domain Expert"}, "mid-level"),
+            ({"title": "Non-expert Content Reviewer"}, "unspecified"),
+        ]
+        for job, expected in cases:
+            with self.subTest(job=job):
+                self.assertEqual(experience_level(job), expected)
+
     def test_description_year_ranges_and_keywords(self):
         cases = [
             ("Ideal for candidates with 0-2 years of experience in Python.", "entry-level"),
@@ -142,24 +312,88 @@ class ExperienceClassificationTests(unittest.TestCase):
     def test_matches_experience_and_options(self):
         self.assertEqual(
             EXPERIENCE_FILTER_OPTIONS,
-            ("entry-level", "non-entry", "mid-level", "senior", "unspecified"),
+            ("entry-level", "non-entry", "mid-level", "senior", "phd", "unspecified"),
         )
         entry = {"title": "Junior Engineer"}
         mid = {"title": "Mid-Level Engineer"}
+        phd = {"title": "ML Research Intern (PhD)", "employment": "internship"}
         senior = {"title": "Senior Engineer"}
         unknown = {"title": "Software Engineer"}
 
-        for job in (entry, mid, senior, unknown):
+        for job in (entry, mid, phd, senior, unknown):
             self.assertTrue(matches_experience(job, ""))
             self.assertTrue(matches_experience(job, None))
 
         self.assertTrue(matches_experience(entry, "entry-level"))
         self.assertFalse(matches_experience(entry, "non-entry"))
 
-        for job, level in ((mid, "mid-level"), (senior, "senior"), (unknown, "unspecified")):
+        for job, level in (
+            (mid, "mid-level"),
+            (phd, "phd"),
+            (senior, "senior"),
+            (unknown, "unspecified"),
+        ):
             self.assertTrue(matches_experience(job, level))
             self.assertTrue(matches_experience(job, "non-entry"))
             self.assertFalse(matches_experience(job, "entry-level"))
+
+
+class RemoteListingTests(unittest.TestCase):
+    def test_explicit_eligibility_rules(self):
+        self.assertTrue(is_remote_listing({"eligibility": "worldwide", "location": "Anywhere"}))
+        self.assertTrue(is_remote_listing({"eligibility": "india", "location": "India"}))
+        self.assertFalse(is_remote_listing({"eligibility": "bengaluru-hybrid", "location": "Bengaluru (Remote/Hybrid)"}))
+        self.assertFalse(is_remote_listing({"eligibility": "india-onsite", "location": "Hyderabad, India"}))
+
+    def test_uncertain_eligibility_rules(self):
+        self.assertTrue(is_remote_listing({"eligibility": "uncertain", "title": "ML Intern"}))
+        self.assertTrue(is_remote_listing({"eligibility": "uncertain", "location": "Remote - APAC"}))
+        self.assertFalse(is_remote_listing({"eligibility": "uncertain", "location": "Hybrid - London"}))
+        self.assertFalse(is_remote_listing({"eligibility": "uncertain", "workplace": "on-site"}))
+        self.assertFalse(is_remote_listing({"eligibility": "uncertain", "title": "ML Engineer (In-Office)"}))
+        self.assertFalse(
+            is_remote_listing({
+                "eligibility": "uncertain",
+                "title": "ML Engineer",
+                "description": "This is a hybrid work model requiring 3 days per week in the office.",
+            })
+        )
+
+    def test_missing_or_other_eligibility_remote_and_non_remote_signals(self):
+        remote_jobs = [
+            {"title": "Backend Engineer", "location": "Remote - US"},
+            {"title": "Backend Engineer", "workplace": "WFH"},
+            {"title": "Virtual ML Intern"},
+            {"title": "Software Engineer", "location": "Distributed"},
+            {"title": "Software Engineer", "workplace": "distributed"},
+            {"title": "Software Engineer", "description": "100% remote position with flexible hours."},
+            {"title": "Software Engineer", "description": "Telecommute from anywhere in Europe."},
+            {"title": "Software Engineer", "description": "Work from home full time."},
+            {"title": "Software Engineer", "eligibility": "restricted", "location": "Remote - US Only"},
+            {"title": "Software Engineer", "description": "Join our distributed team building ML tools."},
+        ]
+        for job in remote_jobs:
+            with self.subTest(remote=job):
+                self.assertTrue(is_remote_listing(job))
+
+        non_remote_jobs = [
+            {"title": "Software Engineer", "location": "New York, NY"},
+            {"title": "Software Engineer", "location": "Hybrid - Remote / Austin, TX"},
+            {"title": "Software Engineer", "workplace": "Hybrid"},
+            {"title": "Software Engineer", "location": "San Francisco (On-site)"},
+            {"title": "Software Engineer", "location": "Seattle, WA (In-Office)"},
+            {"title": "On-site ML Engineer"},
+            {"title": "Software Engineer", "location": "Non-remote"},
+            {"title": "Software Engineer", "description": "This is an onsite role; not a remote position."},
+            {"title": "Principal Distributed Systems Engineer", "location": "San Francisco, CA"},
+            {"title": "Virtual Reality Engineer", "location": "Austin, TX"},
+            {"title": "Software Engineer", "eligibility": "restricted", "location": "London, UK"},
+            {},
+            None,
+        ]
+        for job in non_remote_jobs:
+            with self.subTest(non_remote=job):
+                self.assertFalse(is_remote_listing(job))
 
 
 class PayClassificationTests(unittest.TestCase):
@@ -315,6 +549,22 @@ class SortingAndCursorTests(unittest.TestCase):
                 "published_at": "2025-05-03T12:00:00Z",
                 "description": "Salary: €90,000/yr",
             },
+            {
+                "url": "https://example.org/jobs/7",
+                "title": "ML Research Intern (PhD)",
+                "employment": "internship",
+                "sources": ["ashby:alpha"],
+                "source_updated_at": "2026-06-01T12:00:00Z",
+                "description": "Base salary: $180,000/yr",
+            },
+            {
+                "url": "https://example.org/jobs/8",
+                "title": "Economics Research Expert - PhD - AI Trainer",
+                "employment": "contract",
+                "sources": ["lever:beta"],
+                "first_seen": "2026-07-01T12:00:00Z",
+                "description": "Hourly pay: $50/hr",
+            },
         ]
 
     def test_sort_options_contract(self):
@@ -331,47 +581,86 @@ class SortingAndCursorTests(unittest.TestCase):
             },
         )
 
-    def test_newest_preserves_exact_legacy_cursor_behavior(self):
-        entries = sort_entries(self.jobs, "newest", publication)
+    def test_newest_ranks_published_before_fallbacks_and_undated_with_microsecond_precision(self):
+        jobs = [
+            {"url": "https://example.org/undated", "title": "Undated"},
+            {"url": "https://example.org/first-seen-new", "title": "FS New", "first_seen": "2026-12-01T00:00:00Z"},
+            {"url": "https://example.org/first-seen-old", "title": "FS Old", "first_seen": "2026-11-01T00:00:00Z"},
+            {"url": "https://example.org/updated-new", "title": "Upd New", "source_updated_at": "2026-10-01T00:00:00Z"},
+            {"url": "https://example.org/updated-old", "title": "Upd Old", "source_updated_at": "2026-09-01T00:00:00Z"},
+            {"url": "https://example.org/pub-old", "title": "Pub Old", "published_at": "2024-01-01T00:00:00Z"},
+            {"url": "https://example.org/pub-us-0", "title": "Pub 0us", "published_at": "2025-05-01T12:00:00Z"},
+            {"url": "https://example.org/pub-us-250", "title": "Pub 250ms", "published_at": "2025-05-01T12:00:00.250000Z"},
+            {"url": "https://example.org/pub-us-500-a", "title": "Pub 500ms A", "published_at": "2025-05-01T12:00:00.5Z"},
+            {"url": "https://example.org/pub-us-500-b", "title": "Pub 500ms B", "published_at": "2025-05-01T07:00:00.500000-05:00"},
+            {"url": "https://example.org/pub-naive", "title": "Pub Naive", "published_at": "2025-05-01T12:00:00.100000"},
+        ]
+        entries = sort_entries(jobs, "newest", publication)
         urls = [job["url"] for _, job in entries]
-        # 2025-05-03T12:00Z ties break by url descending (6 before 2),
-        # then 2025-05-02T21:00Z (3), 2025-05-02T12:00Z (5), 2025-05-01T12:00Z (1), undated (4).
         self.assertEqual(
             urls,
             [
-                "https://example.org/jobs/6",
-                "https://example.org/jobs/2",
-                "https://example.org/jobs/3",
-                "https://example.org/jobs/5",
-                "https://example.org/jobs/1",
-                "https://example.org/jobs/4",
+                "https://example.org/pub-us-500-b",
+                "https://example.org/pub-us-500-a",
+                "https://example.org/pub-us-250",
+                "https://example.org/pub-naive",
+                "https://example.org/pub-us-0",
+                "https://example.org/pub-old",
+                "https://example.org/updated-new",
+                "https://example.org/updated-old",
+                "https://example.org/first-seen-new",
+                "https://example.org/first-seen-old",
+                "https://example.org/undated",
             ],
         )
-        # Keys are exact 2-string tuples (stamp, url).
+        # Keys have shape (tier_desc, microsecond_utc_stamp, url).
         for key, job in entries:
             self.assertIsInstance(key, tuple)
-            self.assertEqual(len(key), 2)
-            self.assertTrue(all(isinstance(part, str) for part in key))
-            self.assertEqual(key[1], job["url"])
+            self.assertEqual(len(key), 3)
+            self.assertIs(type(key[0]), int)
+            self.assertIn(key[0], (0, 1, 2, 3))
+            self.assertIsInstance(key[1], str)
+            self.assertEqual(key[2], job["url"])
+            if key[0] == 0:
+                self.assertEqual(key[1], "")
+            else:
+                self.assertRegex(key[1], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}\+00:00$")
 
         page1, cursor_fn = apply_cursor(entries, "newest", "")
-        legacy_cursor = json.dumps(page1[2][0], separators=(",", ":"))
-        self.assertEqual(cursor_fn(page1[2]), legacy_cursor)
-        self.assertEqual(cursor_fn(page1[2][0]), legacy_cursor)
+        encoded = json.dumps(page1[4][0], separators=(",", ":"))
+        self.assertEqual(cursor_fn(page1[4]), encoded)
+        self.assertEqual(cursor_fn(page1[4][0]), encoded)
 
-        page2, _ = apply_cursor(entries, "newest", legacy_cursor)
-        self.assertEqual([job["url"] for _, job in page2], urls[3:])
+        page2, _ = apply_cursor(entries, "newest", encoded)
+        self.assertEqual([job["url"] for _, job in page2], urls[5:])
 
     def test_all_sort_modes_order_deterministically(self):
+        newest = [job["url"] for _, job in sort_entries(self.jobs, "newest", publication)]
+        self.assertEqual(
+            newest,
+            [
+                "https://example.org/jobs/6",  # published 2025-05-03T12:00Z
+                "https://example.org/jobs/2",  # published 2025-05-03T12:00Z
+                "https://example.org/jobs/3",  # published 2025-05-02T21:00Z
+                "https://example.org/jobs/5",  # published 2025-05-02T12:00Z
+                "https://example.org/jobs/1",  # published 2025-05-01T12:00Z
+                "https://example.org/jobs/7",  # source_updated_at 2026-06-01
+                "https://example.org/jobs/8",  # first_seen 2026-07-01
+                "https://example.org/jobs/4",  # undated last
+            ],
+        )
+
         oldest = [job["url"] for _, job in sort_entries(self.jobs, "oldest", publication)]
         self.assertEqual(
             oldest,
             [
-                "https://example.org/jobs/1",
-                "https://example.org/jobs/5",
-                "https://example.org/jobs/3",
-                "https://example.org/jobs/2",
-                "https://example.org/jobs/6",
+                "https://example.org/jobs/1",  # published 2025-05-01T12:00Z
+                "https://example.org/jobs/5",  # published 2025-05-02T12:00Z
+                "https://example.org/jobs/3",  # published 2025-05-02T21:00Z
+                "https://example.org/jobs/2",  # published 2025-05-03T12:00Z
+                "https://example.org/jobs/6",  # published 2025-05-03T12:00Z
+                "https://example.org/jobs/7",  # source_updated_at fallback
+                "https://example.org/jobs/8",  # first_seen fallback
                 "https://example.org/jobs/4",  # undated last
             ],
         )
@@ -380,11 +669,13 @@ class SortingAndCursorTests(unittest.TestCase):
         self.assertEqual(
             by_source,
             [
-                "https://example.org/jobs/2",  # ashby:alpha
-                "https://example.org/jobs/6",  # ashby:alpha
+                "https://example.org/jobs/2",  # ashby:alpha (published 2025-05-03, url 2 < 6)
+                "https://example.org/jobs/6",  # ashby:alpha (published 2025-05-03)
+                "https://example.org/jobs/7",  # ashby:alpha (source_updated fallback)
                 "https://example.org/jobs/3",  # greenhouse:gamma
-                "https://example.org/jobs/1",  # lever:beta
-                "https://example.org/jobs/4",  # lever:beta
+                "https://example.org/jobs/1",  # lever:beta (published)
+                "https://example.org/jobs/8",  # lever:beta (first_seen fallback)
+                "https://example.org/jobs/4",  # lever:beta (undated)
                 "https://example.org/jobs/5",  # missing source last
             ],
         )
@@ -393,11 +684,13 @@ class SortingAndCursorTests(unittest.TestCase):
         self.assertEqual(
             by_source_desc,
             [
-                "https://example.org/jobs/4",  # lever:beta
-                "https://example.org/jobs/1",  # lever:beta
+                "https://example.org/jobs/1",  # lever:beta (published before fallback/undated)
+                "https://example.org/jobs/8",  # lever:beta (first_seen before undated)
+                "https://example.org/jobs/4",  # lever:beta (undated)
                 "https://example.org/jobs/3",  # greenhouse:gamma
-                "https://example.org/jobs/6",  # ashby:alpha
-                "https://example.org/jobs/2",  # ashby:alpha
+                "https://example.org/jobs/6",  # ashby:alpha (published 2025-05-03, url desc 6 > 2)
+                "https://example.org/jobs/2",  # ashby:alpha (published 2025-05-03)
+                "https://example.org/jobs/7",  # ashby:alpha (source_updated fallback)
                 "https://example.org/jobs/5",  # missing source last
             ],
         )
@@ -406,7 +699,9 @@ class SortingAndCursorTests(unittest.TestCase):
         self.assertEqual(
             by_pay,
             [
-                "https://example.org/jobs/2",  # $180k
+                "https://example.org/jobs/2",  # $180k (published beats source_updated)
+                "https://example.org/jobs/7",  # $180k (source_updated)
+                "https://example.org/jobs/8",  # $50/hr ($104k)
                 "https://example.org/jobs/6",  # €90k (~$97.2k)
                 "https://example.org/jobs/1",  # ₹25k/mo (~$3.5k)
                 "https://example.org/jobs/3",  # Paid (no number)
@@ -419,12 +714,14 @@ class SortingAndCursorTests(unittest.TestCase):
         self.assertEqual(
             by_exp,
             [
-                "https://example.org/jobs/1",  # entry-level
-                "https://example.org/jobs/4",  # entry-level (internship in description)
+                "https://example.org/jobs/1",  # entry-level (published before undated)
+                "https://example.org/jobs/4",  # entry-level (undated)
                 "https://example.org/jobs/3",  # mid-level
+                "https://example.org/jobs/7",  # phd (source_updated before first_seen)
+                "https://example.org/jobs/8",  # phd (first_seen)
                 "https://example.org/jobs/2",  # senior
-                "https://example.org/jobs/5",  # unspecified
-                "https://example.org/jobs/6",  # unspecified
+                "https://example.org/jobs/6",  # unspecified (2025-05-03 before 2025-05-02)
+                "https://example.org/jobs/5",  # unspecified (2025-05-02)
             ],
         )
 
@@ -433,13 +730,64 @@ class SortingAndCursorTests(unittest.TestCase):
             by_exp_desc,
             [
                 "https://example.org/jobs/2",  # senior
+                "https://example.org/jobs/7",  # phd (source_updated before first_seen)
+                "https://example.org/jobs/8",  # phd (first_seen)
                 "https://example.org/jobs/3",  # mid-level
-                "https://example.org/jobs/1",  # entry-level
-                "https://example.org/jobs/4",  # entry-level
+                "https://example.org/jobs/1",  # entry-level (published before undated)
+                "https://example.org/jobs/4",  # entry-level (undated)
+                "https://example.org/jobs/6",  # unspecified (newest-first tie-break)
                 "https://example.org/jobs/5",  # unspecified
-                "https://example.org/jobs/6",  # unspecified
             ],
         )
+
+    def test_non_date_sorts_tiebreak_by_freshness_tier_and_newest_timestamp(self):
+        same_group_jobs = [
+            {
+                "url": "https://example.org/a-undated",
+                "title": "Senior Engineer",
+                "sources": ["ashby:same"],
+                "description": "Base salary: $150,000/yr",
+            },
+            {
+                "url": "https://example.org/b-first-seen",
+                "title": "Senior Engineer",
+                "sources": ["ashby:same"],
+                "first_seen": "2026-12-01T00:00:00Z",
+                "description": "Base salary: $150,000/yr",
+            },
+            {
+                "url": "https://example.org/c-updated",
+                "title": "Senior Engineer",
+                "sources": ["ashby:same"],
+                "source_updated_at": "2026-11-01T00:00:00Z",
+                "description": "Base salary: $150,000/yr",
+            },
+            {
+                "url": "https://example.org/d-pub-older",
+                "title": "Senior Engineer",
+                "sources": ["ashby:same"],
+                "published_at": "2025-01-01T00:00:00Z",
+                "description": "Base salary: $150,000/yr",
+            },
+            {
+                "url": "https://example.org/z-pub-newer",
+                "title": "Senior Engineer",
+                "sources": ["ashby:same"],
+                "published_at": "2025-06-01T00:00:00Z",
+                "description": "Base salary: $150,000/yr",
+            },
+        ]
+        expected = [
+            "https://example.org/z-pub-newer",
+            "https://example.org/d-pub-older",
+            "https://example.org/c-updated",
+            "https://example.org/b-first-seen",
+            "https://example.org/a-undated",
+        ]
+        for mode in ("experience", "experience-desc", "pay-desc", "source", "source-desc"):
+            with self.subTest(mode=mode):
+                actual = [job["url"] for _, job in sort_entries(same_group_jobs, mode, publication)]
+                self.assertEqual(actual, expected)
 
     def test_pagination_roundtrip_and_determinism_for_all_modes(self):
         reversed_jobs = list(reversed(self.jobs))
@@ -475,13 +823,71 @@ class SortingAndCursorTests(unittest.TestCase):
             apply_cursor(entries, "invalid-mode", "")
 
         malformed_by_mode = {
-            "newest": ["not-json", "{}", '["only-one"]', '[1, "url"]', '["a", "b", "c"]', '["a", null]'],
-            "oldest": ['["a", "b"]', '[2, "a", "b"]', '[true, "a", "b"]', '[0, 123, "b"]'],
-            "source": ['["a", "b"]', '[-1, "a", "b"]', '[false, "a", "b"]'],
-            "source-desc": ['["only-one"]', '[0, "a", "b"]', '[1, "url"]'],
-            "pay-desc": ['[0, 100, "url"]', '[4, 0, "url"]', '[1, -50, "url"]', '[true, 0, "url"]', '[0, -10.5, "url"]'],
-            "experience": ['[4, "url"]', '[-1, "url"]', '[true, "url"]', '["0", "url"]', '[0, "url", "extra"]'],
-            "experience-desc": ['[4, "url"]', '[false, "url"]', '[0]'],
+            "newest": [
+                "not-json",
+                "{}",
+                '["only-one"]',
+                '["2025-05-03T12:00:00+00:00", "url"]',
+                '[4, "2025-05-03T12:00:00.000000+00:00", "url"]',
+                '[0, "2025-05-03T12:00:00.000000+00:00", "url"]',
+                '[3, "", "url"]',
+                '[true, "2025-05-03T12:00:00.000000+00:00", "url"]',
+                '[3, "2025-05-03T12:00:00.000000+00:00", null]',
+            ],
+            "oldest": [
+                '["a", "b"]',
+                '[4, "2025-05-03T12:00:00.000000+00:00", "url"]',
+                '[3, "2025-05-03T12:00:00.000000+00:00", "url"]',
+                '[0, "", "url"]',
+                '[true, "a", "b"]',
+                '[0, 123, "b"]',
+            ],
+            "source": [
+                '["a", "b"]',
+                '[0, "ashby:alpha", "url"]',
+                '[-1, "a", 0, -10, "b"]',
+                '[false, "a", 0, -10, "b"]',
+                '[1, "non-empty", 0, -10, "b"]',
+                '[0, "", 0, -10, "b"]',
+                '[0, "a", 3, -10, "b"]',
+                '[0, "a", 4, 0, "b"]',
+            ],
+            "source-desc": [
+                '["only-one"]',
+                '["ashby:alpha", "url"]',
+                '[0, "a", "b"]',
+                '["ashby:alpha", 4, "2025-05-01T00:00:00.000000+00:00", "url"]',
+                '["ashby:alpha", 0, "2025-05-01T00:00:00.000000+00:00", "url"]',
+                '["ashby:alpha", 3, "", "url"]',
+                '[1, 3, "2025-05-01T00:00:00.000000+00:00", "url"]',
+            ],
+            "pay-desc": [
+                '[0, -100, "url"]',
+                '[0, 100, 0, -10, "url"]',
+                '[4, 0, 0, -10, "url"]',
+                '[1, -50, 0, -10, "url"]',
+                '[true, 0, 0, -10, "url"]',
+                '[0, -10.5, 0, -10, "url"]',
+                '[0, -100, 3, -10, "url"]',
+                '[0, -100, 4, 0, "url"]',
+            ],
+            "experience": [
+                '[0, "url"]',
+                '[5, 0, -10, "url"]',
+                '[-1, 0, -10, "url"]',
+                '[true, 0, -10, "url"]',
+                '["0", 0, -10, "url"]',
+                '[0, 3, -10, "url"]',
+                '[0, 4, 0, "url"]',
+                '[0, 0, -10, "url", "extra"]',
+            ],
+            "experience-desc": [
+                '[0, "url"]',
+                '[5, 0, -10, "url"]',
+                '[false, 0, -10, "url"]',
+                '[0, 3, -1, "url"]',
+                '[0]',
+            ],
         }
         for mode, cursors in malformed_by_mode.items():
             mode_entries = sort_entries(self.jobs, mode, publication)
@@ -491,6 +897,37 @@ class SortingAndCursorTests(unittest.TestCase):
                         apply_cursor(mode_entries, mode, bad)
             with self.assertRaises(ValueError):
                 apply_cursor(mode_entries, mode, ["not", "a", "string"])
+
+        # Cross-mode mismatched shapes must be rejected with ValueError.
+        newest_entries = sort_entries(self.jobs, "newest", publication)
+        _, newest_cursor_fn = apply_cursor(newest_entries, "newest", "")
+        newest_cursor = newest_cursor_fn(newest_entries[0])
+
+        exp_entries = sort_entries(self.jobs, "experience", publication)
+        _, exp_cursor_fn = apply_cursor(exp_entries, "experience", "")
+        exp_cursor = exp_cursor_fn(exp_entries[0])
+
+        source_entries = sort_entries(self.jobs, "source", publication)
+        _, source_cursor_fn = apply_cursor(source_entries, "source", "")
+        source_cursor = source_cursor_fn(source_entries[0])
+
+        pay_entries = sort_entries(self.jobs, "pay-desc", publication)
+        _, pay_cursor_fn = apply_cursor(pay_entries, "pay-desc", "")
+        pay_cursor = pay_cursor_fn(pay_entries[0])
+
+        for target_mode, foreign_cursor in (
+            ("oldest", newest_cursor),
+            ("experience", newest_cursor),
+            ("source", newest_cursor),
+            ("source-desc", exp_cursor),
+            ("pay-desc", source_cursor),
+            ("source", pay_cursor),
+            ("newest", exp_cursor),
+        ):
+            target_entries = sort_entries(self.jobs, target_mode, publication)
+            with self.subTest(target_mode=target_mode, foreign_cursor=foreign_cursor):
+                with self.assertRaises(ValueError):
+                    apply_cursor(target_entries, target_mode, foreign_cursor)
 
 
 if __name__ == "__main__":

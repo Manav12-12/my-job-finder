@@ -2,7 +2,7 @@
 
 import json
 import re
-from datetime import timezone
+from datetime import datetime, timezone
 
 
 EXPERIENCE_FILTER_OPTIONS = (
@@ -10,6 +10,7 @@ EXPERIENCE_FILTER_OPTIONS = (
     "non-entry",
     "mid-level",
     "senior",
+    "phd",
     "unspecified",
 )
 
@@ -29,9 +30,52 @@ SORT_OPTIONS = {
     "experience-desc": "Experience (senior first)",
 }
 
-_EXPLICIT_EXPERIENCE = {"entry-level", "mid-level", "senior"}
+_EXPLICIT_EXPERIENCE = {"entry-level", "mid-level", "senior", "phd"}
 _INTERNSHIP_TYPES = {"internship", "apprenticeship"}
 _EXPERIENCE_RANK = {"entry-level": 1, "mid-level": 2, "senior": 3}
+
+_TITLE_PHD = re.compile(
+    r"\b(?:ph\.?\s*d\.?s?|d\.?\s*phil\.?|doctoral|doctorate|post[\s-]?doc(?:toral|s)?)(?!\w)"
+)
+_UNDERGRAD_ALT = re.compile(
+    r"\b(?:bachelor(?:['’]?s)?|undergrad(?:uate)?s?|bs|bsc|b\.s\.?(?:c\.?)?|b\.a\.?|b\.e\.?|b\.?tech\.?|"
+    r"ba(?=\s*(?:[/,]|\bor\b|\bin\b|\bdegree\b)))(?!\w)"
+)
+_SENTENCE_BOUNDARY = re.compile(
+    r"[\n;]|(?<!\b[a-z])(?<!\bph)(?<!\bsc)(?<!\btech)\.(?=\s|$)"
+)
+_PHD_DEGREE_TOKEN = r"(?:ph\.?\s*d\.?|d\.?\s*phil\.?|doctoral(?:\s+degree)?|doctorate(?:\s+degree)?)(?!\w)"
+_GRAD_ALT_TOKEN = r"(?:ms|m\.s\.|msc|m\.sc\.|master(?:['’]?s)?)"
+_DESC_PHD_PURSUING = re.compile(
+    rf"\b(?:pursuing|enrolled\s+in|working\s+towards?|completing|studying\s+for)\s+"
+    rf"(?:an?\s+)?(?:\S+\s+){{0,4}}{_PHD_DEGREE_TOKEN}"
+)
+_DESC_PHD_REQUIRED = re.compile(
+    rf"\b{_PHD_DEGREE_TOKEN}(?:\s+(?:degree|level))?"
+    rf"(?:\s*(?:or|/)\s*(?:{_GRAD_ALT_TOKEN}|doctoral|doctorate)(?:\s+degree)?)?"
+    rf"(?:\s+in\s+[^.;\n]{{1,80}})?(?:\s+or\s+equivalent)?"
+    rf"(?:\s+(?:is\s+)?|\s*[:\-–—(]\s*)(?:required|mandatory|essential|needed)\b"
+)
+_DESC_PHD_REQUIRES = re.compile(
+    rf"\b(?:requires?|requiring|must\s+(?:have|hold|possess)|hold(?:ing)?|completed|earned|"
+    rf"minimum\s+(?:qualifications?|requirements?)\s*:?)\s+"
+    rf"(?:an?\s+)?(?:{_GRAD_ALT_TOKEN}\s*(?:or|/)\s*)?{_PHD_DEGREE_TOKEN}"
+)
+_DESC_PHD_ROLE = re.compile(
+    r"\b(?:(?:ph\.?\s*d\.?|doctoral|doctorate)\s+(?:candidate|student|intern(?:ship)?|fellow(?:ship)?|researcher)s?|"
+    r"post[\s-]?doc(?:toral)?\s+(?:role|position|fellow(?:ship)?|researcher|scientist|associate|scholar|opportunity)s?)\b"
+)
+_PHD_COLLAB_PREFIX = re.compile(
+    r"\b(?:work(?:ing)?\s+(?:with|alongside)|collaborat\w+\s+with|mentor(?:ing)?|"
+    r"supervis(?:e|ing)|manag(?:e|ing)|lead(?:ing)?|support(?:ing)?|report(?:ing)?\s+to)\s+"
+    r"(?:a|an|our|the|other)?\s*$"
+)
+_PHD_PREFERRED_GUARD = re.compile(
+    r"\b(?:preferred|a\s+plus|plus|optional|bonus|desired|nice\s+to\s+have)\b"
+)
+_PHD_PREFERRED_AFTER = re.compile(
+    r"^\s*(?:is\s+|are\s+)?(?:strongly\s+|highly\s+)?(?:preferred|a\s+plus|plus|optional|bonus|desired|nice\s+to\s+have)\b"
+)
 
 _TITLE_INTERN = re.compile(r"\b(?:intern(?:ship|s)?|apprentice(?:ship|s)?)\b")
 _TITLE_STRONG_ENTRY = re.compile(
@@ -42,7 +86,39 @@ _TITLE_SENIOR_CORE = re.compile(
 )
 _TITLE_MID = re.compile(r"\b(?:mid[\s-]?level|intermediate)\b")
 _TITLE_MANAGER = re.compile(r"\bmanager\b")
+_TITLE_EXPERT = re.compile(r"(?<!\bnon-)(?<!\bnon )\bexpert\b")
 _TITLE_WEAK_ENTRY = re.compile(r"\b(?:associate|graduate)\b")
+
+_REMOTE_ELIGIBILITIES = {"worldwide", "india"}
+_NON_REMOTE_ELIGIBILITIES = {"bengaluru-hybrid", "india-onsite"}
+_NON_REMOTE_LABEL_RE = re.compile(
+    r"\b(?:hybrid|on[\s-]?site|in[\s-]?office|in[\s-]?person|non[\s-]?remote|not\s+remote)\b"
+)
+_NON_REMOTE_DESC_RE = re.compile(
+    r"\b(?:hybrid\s+(?:role|position|work\s+model|work\s+arrangement|work\s+schedule|working\s+model|environment|schedule)|"
+    r"on[\s-]?site\s+(?:role|position|only|work|required|job|internship)|"
+    r"in[\s-]?office\s+(?:days|role|position|only|required|work|job|internship)|"
+    r"in[\s-]?person\s+(?:role|position|only|required|internship)|"
+    r"days?\s+(?:per\s+week\s+)?(?:in|at)\s+(?:the\s+|our\s+)?office|"
+    r"(?:work|working|based)\s+(?:on[\s-]?site|in[\s-]?office)|"
+    r"not\s+(?:a\s+|eligible\s+for\s+)?remote(?:\s+(?:role|position|job|internship|work))?|"
+    r"no\s+remote\s+work)\b"
+)
+_REMOTE_LOCATION_RE = re.compile(
+    r"\b(?:remote(?:ly)?|virtual|distributed|wfh|work\s+from\s+home|telecommut(?:e|ing))\b"
+)
+_REMOTE_TITLE_RE = re.compile(
+    r"\b(?:remote(?:ly)?|wfh|work\s+from\s+home|telecommut(?:e|ing)|"
+    r"virtual(?!\s+(?:reality|machines?|memory|private|assistant|network))|"
+    r"distributed\s+(?:team|workforce|role|position))\b"
+)
+_REMOTE_DESC_RE = re.compile(
+    r"\b(?:(?:fully\s+|100%\s+)?remote(?:[\s-]first)?\s+(?:role|position|job|internship|opportunity|team|work)|"
+    r"work(?:ing)?\s+(?:fully\s+)?remotely|"
+    r"work\s+from\s+home|wfh|telecommut(?:e|ing)|"
+    r"virtual\s+(?:role|position|internship)|"
+    r"distributed\s+(?:team|company|workforce))\b"
+)
 
 _YEARS_EXPR = re.compile(
     r"(?:"
@@ -304,8 +380,33 @@ def _classify_keywords_in_description(description):
     return None
 
 
+def _has_phd_signal(title, description):
+    if title and _TITLE_PHD.search(title) and not _UNDERGRAD_ALT.search(title):
+        return True
+    if not description:
+        return False
+    for clause in _SENTENCE_BOUNDARY.split(description.lower()):
+        if not clause.strip() or _UNDERGRAD_ALT.search(clause):
+            continue
+        for pattern in (_DESC_PHD_PURSUING, _DESC_PHD_REQUIRED, _DESC_PHD_REQUIRES):
+            for match in pattern.finditer(clause):
+                if _PHD_PREFERRED_GUARD.search(match.group(0)):
+                    continue
+                if _PHD_PREFERRED_AFTER.search(clause[match.end():]):
+                    continue
+                return True
+        for match in _DESC_PHD_ROLE.finditer(clause):
+            before = clause[max(0, match.start() - 40):match.start()]
+            if _PHD_COLLAB_PREFIX.search(before):
+                continue
+            if _PHD_PREFERRED_AFTER.search(clause[match.end():]):
+                continue
+            return True
+    return False
+
+
 def experience_level(job):
-    """Classify a listing into entry-level, mid-level, senior, or unspecified."""
+    """Classify a listing into entry-level, mid-level, phd, senior, or unspecified."""
     if not isinstance(job, dict):
         return "unspecified"
 
@@ -314,11 +415,15 @@ def experience_level(job):
         if raw in _EXPLICIT_EXPERIENCE:
             return raw
 
+    title = _text(job.get("title")).lower()
+    description = _text(job.get("description"))
+    if _has_phd_signal(title, description):
+        return "phd"
+
     employment = _text(job.get("employment")).lower()
     if employment in _INTERNSHIP_TYPES:
         return "entry-level"
 
-    title = _text(job.get("title")).lower()
     if title:
         if _TITLE_INTERN.search(title) or _TITLE_STRONG_ENTRY.search(title):
             return "entry-level"
@@ -326,12 +431,11 @@ def experience_level(job):
             return "senior"
         if _TITLE_MID.search(title):
             return "mid-level"
-        if _TITLE_MANAGER.search(title):
+        if _TITLE_MANAGER.search(title) or _TITLE_EXPERT.search(title):
             return "senior"
         if _TITLE_WEAK_ENTRY.search(title):
             return "entry-level"
 
-    description = _text(job.get("description"))
     if description:
         by_years = _classify_years_in_description(description)
         if by_years:
@@ -351,6 +455,34 @@ def matches_experience(job, selected):
     if selected == "non-entry":
         return level != "entry-level"
     return level == selected
+
+
+def is_remote_listing(job) -> bool:
+    """Return whether a listing is remote (excluding hybrid and onsite roles)."""
+    if not isinstance(job, dict):
+        return False
+
+    eligibility = _text(job.get("eligibility")).lower()
+    if eligibility in _REMOTE_ELIGIBILITIES:
+        return True
+    if eligibility in _NON_REMOTE_ELIGIBILITIES:
+        return False
+
+    location = _text(job.get("location")).lower()
+    workplace = _text(job.get("workplace")).lower()
+    title = _text(job.get("title")).lower()
+    description = _text(job.get("description")).lower()
+    labels = f"{location} {workplace} {title}"
+
+    if _NON_REMOTE_LABEL_RE.search(labels) or _NON_REMOTE_DESC_RE.search(description):
+        return False
+    if (
+        _REMOTE_LOCATION_RE.search(f"{location} {workplace}")
+        or _REMOTE_TITLE_RE.search(title)
+        or _REMOTE_DESC_RE.search(description)
+    ):
+        return True
+    return eligibility == "uncertain"
 
 
 def _normalize_currency(token):
@@ -592,13 +724,61 @@ def matches_pay(job, selected):
     return pay_info(job)["status"] == selected
 
 
-def _publication_stamp(job, publication_fn):
-    date, _ = publication_fn(job)
-    if date is None:
-        return ""
+_UTC_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_EXPERIENCE_ASC_ORDER = {
+    "entry-level": 0,
+    "mid-level": 1,
+    "phd": 2,
+    "senior": 3,
+    "unspecified": 4,
+}
+_EXPERIENCE_DESC_ORDER = {
+    "senior": 0,
+    "phd": 1,
+    "mid-level": 2,
+    "entry-level": 3,
+    "unspecified": 4,
+}
+
+
+def _normalize_utc(date):
     if date.tzinfo is not None:
-        return date.astimezone(timezone.utc).isoformat()
-    return date.replace(tzinfo=timezone.utc).isoformat()
+        return date.astimezone(timezone.utc)
+    return date.replace(tzinfo=timezone.utc)
+
+
+def _timestamp_micros(utc_date):
+    delta = utc_date - _UTC_EPOCH
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+def _publication_tier_asc(job, label):
+    text = _text(label).lower()
+    if text == "published":
+        return 0
+    if "source updated" in text or text == "source_updated_at":
+        return 1
+    if "first seen" in text or text == "first_seen":
+        return 2
+    if isinstance(job, dict):
+        if _text(job.get("published_at")):
+            return 0
+        if _text(job.get("source_updated_at")):
+            return 1
+        if _text(job.get("first_seen")):
+            return 2
+    return 0
+
+
+def _publication_info(job, publication_fn):
+    date, label = publication_fn(job)
+    if date is None:
+        return 3, "", 0
+    utc = _normalize_utc(date)
+    tier_asc = _publication_tier_asc(job, label)
+    stamp = utc.isoformat(timespec="microseconds")
+    micros = _timestamp_micros(utc)
+    return tier_asc, stamp, micros
 
 
 def _source_key(job):
@@ -616,16 +796,19 @@ def _source_key(job):
 
 def _entry_key(job, sort_mode, publication_fn):
     url = str(job.get("url", ""))
+    tier_asc, stamp, micros = _publication_info(job, publication_fn)
+    tier_desc = 3 - tier_asc
+    neg_micros = -micros if tier_asc < 3 else 0
+
     if sort_mode == "newest":
-        return (_publication_stamp(job, publication_fn), url)
+        return (tier_desc, stamp, url)
     if sort_mode == "oldest":
-        stamp = _publication_stamp(job, publication_fn)
-        return (0 if stamp else 1, stamp, url)
+        return (tier_asc, stamp, url)
     if sort_mode == "source":
         src = _source_key(job)
-        return (0 if src else 1, src, url)
+        return (0 if src else 1, src, tier_asc, neg_micros, url)
     if sort_mode == "source-desc":
-        return (_source_key(job), url)
+        return (_source_key(job), tier_desc, stamp, url)
     if sort_mode == "pay-desc":
         info = pay_info(job)
         if info["status"] == "paid" and info["amount"] is not None:
@@ -636,13 +819,13 @@ def _entry_key(job, sort_mode, publication_fn):
             rank, neg_amount = 2, 0
         else:
             rank, neg_amount = 3, 0
-        return (rank, neg_amount, url)
+        return (rank, neg_amount, tier_asc, neg_micros, url)
     if sort_mode == "experience":
-        rank = {"entry-level": 0, "mid-level": 1, "senior": 2, "unspecified": 3}[experience_level(job)]
-        return (rank, url)
+        rank = _EXPERIENCE_ASC_ORDER[experience_level(job)]
+        return (rank, tier_asc, neg_micros, url)
     if sort_mode == "experience-desc":
-        rank = {"senior": 0, "mid-level": 1, "entry-level": 2, "unspecified": 3}[experience_level(job)]
-        return (rank, url)
+        rank = _EXPERIENCE_DESC_ORDER[experience_level(job)]
+        return (rank, tier_asc, neg_micros, url)
     raise ValueError(f"Invalid sort mode: {sort_mode}")
 
 
@@ -663,38 +846,87 @@ def _is_strict_int(value):
     return type(value) is int
 
 
+def _is_valid_desc_freshness(tier_desc, stamp):
+    if not _is_strict_int(tier_desc) or tier_desc not in (0, 1, 2, 3):
+        return False
+    if not isinstance(stamp, str):
+        return False
+    return (tier_desc == 0) == (stamp == "")
+
+
+def _is_valid_asc_date(tier_asc, stamp):
+    if not _is_strict_int(tier_asc) or tier_asc not in (0, 1, 2, 3):
+        return False
+    if not isinstance(stamp, str):
+        return False
+    return (tier_asc == 3) == (stamp == "")
+
+
+def _is_valid_asc_freshness(tier_asc, neg_micros):
+    if not _is_strict_int(tier_asc) or tier_asc not in (0, 1, 2, 3):
+        return False
+    if not _is_strict_int(neg_micros):
+        return False
+    if tier_asc == 3 and neg_micros != 0:
+        return False
+    return True
+
+
 def _validate_cursor(cursor, sort_mode):
     if not isinstance(cursor, list):
         raise ValueError("Invalid listing cursor")
-    if sort_mode in ("newest", "source-desc"):
-        if len(cursor) != 2 or not all(isinstance(part, str) for part in cursor):
-            raise ValueError("Invalid listing cursor")
-    elif sort_mode in ("oldest", "source"):
+    if sort_mode == "newest":
         if (
             len(cursor) != 3
+            or not _is_valid_desc_freshness(cursor[0], cursor[1])
+            or not isinstance(cursor[2], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode == "oldest":
+        if (
+            len(cursor) != 3
+            or not _is_valid_asc_date(cursor[0], cursor[1])
+            or not isinstance(cursor[2], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode == "source":
+        if (
+            len(cursor) != 5
             or not _is_strict_int(cursor[0])
             or cursor[0] not in (0, 1)
             or not isinstance(cursor[1], str)
-            or not isinstance(cursor[2], str)
+            or ((cursor[0] == 1) != (cursor[1] == ""))
+            or not _is_valid_asc_freshness(cursor[2], cursor[3])
+            or not isinstance(cursor[4], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode == "source-desc":
+        if (
+            len(cursor) != 4
+            or not isinstance(cursor[0], str)
+            or not _is_valid_desc_freshness(cursor[1], cursor[2])
+            or not isinstance(cursor[3], str)
         ):
             raise ValueError("Invalid listing cursor")
     elif sort_mode == "pay-desc":
         if (
-            len(cursor) != 3
+            len(cursor) != 5
             or not _is_strict_int(cursor[0])
             or cursor[0] not in (0, 1, 2, 3)
             or not _is_strict_int(cursor[1])
             or cursor[1] > 0
             or (cursor[0] != 0 and cursor[1] != 0)
-            or not isinstance(cursor[2], str)
+            or not _is_valid_asc_freshness(cursor[2], cursor[3])
+            or not isinstance(cursor[4], str)
         ):
             raise ValueError("Invalid listing cursor")
     elif sort_mode in ("experience", "experience-desc"):
         if (
-            len(cursor) != 2
+            len(cursor) != 4
             or not _is_strict_int(cursor[0])
-            or cursor[0] not in (0, 1, 2, 3)
-            or not isinstance(cursor[1], str)
+            or cursor[0] not in (0, 1, 2, 3, 4)
+            or not _is_valid_asc_freshness(cursor[1], cursor[2])
+            or not isinstance(cursor[3], str)
         ):
             raise ValueError("Invalid listing cursor")
     else:
