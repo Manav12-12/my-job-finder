@@ -25,8 +25,12 @@ header { box-shadow: 0 .5rem 2rem #09060c66; border-bottom: 1px solid var(--bord
 main, .topbar { max-width: 70rem; margin: auto; padding-inline: clamp(1rem, 4vw, 2.5rem); }
 main { padding-block: 2rem 4rem; }
 main > .toolbar:not(:empty) { padding-block: .75rem 1rem; }
-.topbar, .toolbar, nav, .actions, .tags { display: flex; align-items: center; flex-wrap: wrap; }
+.topbar, .toolbar, .toolbar-meta, nav, .actions, .tags { display: flex; align-items: center; flex-wrap: wrap; }
 .topbar, .toolbar { justify-content: space-between; gap: .75rem 1.5rem; }
+.toolbar-meta { gap: .5rem .85rem; }
+.toolbar-meta .meta { margin: 0; }
+.shuffle-button { min-height: 36px; padding: .35rem .72rem; font-size: .92rem; }
+.file-upload-button { cursor: pointer; }
 .topbar { padding-block: .85rem; }
 nav { gap: .25rem; max-width: 100%; }
 nav [aria-current] { box-shadow: inset 0 -2px 0 #ba8bef; }

@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import re
+import secrets
 import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -18,6 +20,7 @@ from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .classify import (
+    DEFAULT_SORT,
     EXPERIENCE_FILTER_OPTIONS,
     PAY_FILTER_OPTIONS,
     SORT_OPTIONS,
@@ -30,18 +33,49 @@ from .classify import (
     sort_entries,
 )
 from .fit import assess
+from .paid_work import import_openings
 from .sources import fetch
 from .storage import Store
 
 
-REFRESH_INTERVAL = 48 * 60 * 60
-DEFAULT_SOURCE_CONCURRENCY = 6
+REFRESH_INTERVAL = 10 * 60 * 60
+DEFAULT_SOURCE_CONCURRENCY = 8
 MAX_FORM_BYTES = 512 * 1024
 PAGE_SIZE = 12
+SEED_RE = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
+SEARCH_TOKEN_RE = re.compile(r'(-?)"([^"]+)"|(\S+)')
+SEARCH_ALIASES = {
+    "ai": ("ai", "artificial intelligence", "machine learning", "llm", "genai"),
+    "ml": ("ml", "machine learning", "deep learning", "ai/ml"),
+    "dl": ("dl", "deep learning", "neural"),
+    "nlp": ("nlp", "natural language processing", "llm"),
+    "cv": ("cv", "computer vision"),
+    "cyber": ("cyber", "cybersecurity", "infosec", "appsec", "devsecops", "security"),
+    "sec": ("sec", "security", "cybersecurity", "infosec", "appsec"),
+    "js": ("js", "javascript", "node.js", "nodejs", "react", "next.js"),
+    "ts": ("ts", "typescript"),
+    "py": ("py", "python", "django", "fastapi", "flask"),
+    "fe": ("fe", "frontend", "front-end", "react", "vue", "angular"),
+    "be": ("be", "backend", "back-end", "api"),
+    "fs": ("fs", "fullstack", "full-stack", "full stack"),
+    "fullstack": ("fullstack", "full-stack", "full stack"),
+    "frontend": ("frontend", "front-end", "front end"),
+    "backend": ("backend", "back-end", "back end"),
+    "swe": ("swe", "software engineer", "software engineering", "software developer"),
+    "sde": ("sde", "software engineer", "software developer"),
+    "k8s": ("k8s", "kubernetes"),
+    "node": ("node", "node.js", "nodejs"),
+    "react": ("react", "reactjs", "react.js", "next.js"),
+    "freelance": ("freelance", "freelancer", "contract", "contractor", "gig", "fixed price"),
+    "contract": ("contract", "contractor", "freelance", "freelancer"),
+    "intern": ("intern", "internship", "apprentice", "apprenticeship", "co-op"),
+    "wfh": ("wfh", "remote", "work from home", "distributed"),
+}
 VIEWS = {
     "/jobs": "Jobs",
     "/internships": "Internships",
     "/remote": "Remote",
+    "/paid-work": "Paid Work",
     "/saved": "Saved",
     "/sources": "Sources",
 }
@@ -201,6 +235,16 @@ def fetch_snapshot(config, entry):
 
 def source_name(entry):
     provider = entry.get("type")
+    if provider == "reddit" and entry.get("subreddit"):
+        return f"reddit:{entry['subreddit']}"
+    if provider == "mastodon":
+        instance = entry.get("instance") or "mastodon.social"
+        tag = entry.get("tag") or "hiring"
+        return f"mastodon:{instance}:{tag}"
+    if provider == "hackernews" and entry.get("mode"):
+        return f"hackernews:{entry['mode']}"
+    if provider == "weworkremotely" and entry.get("feed"):
+        return f"weworkremotely:{entry['feed']}"
     identity = entry.get("board") or entry.get("url") or entry.get("company") or "unnamed"
     region = "eu:" if provider == "lever" and entry.get("region") == "eu" else ""
     return f"{provider}:{region}{identity}"
@@ -209,6 +253,7 @@ def source_name(entry):
 def option_label(value):
     return {
         "machine-learning": "AI / Machine learning",
+        "software": "Software / Web dev",
         "bengaluru-hybrid": "Bengaluru hybrid",
         "non-entry": "Not entry level",
         "phd": "PhD / Doctoral",
@@ -384,7 +429,7 @@ def source_health(source, now):
     fresh = "Unknown"
     if success:
         age = now - success.replace(tzinfo=timezone.utc).timestamp()
-        fresh = "Within 48 hours" if age < REFRESH_INTERVAL else "48 hours or older"
+        fresh = "Within 10 hours" if age < REFRESH_INTERVAL else "10 hours or older"
     count = source["count"] if source["count"] is not None else "Unknown"
     return f"""
 <article class="source">
@@ -419,7 +464,7 @@ def sources_section(sources, last, error, counts, target, now):
       <form action="/refresh" method="post">{return_field(target)}<button>Refresh sources</button></form>
     </div>
     <dl>
-      <dt>Refresh cadence</dt><dd>Every 48 hours</dd>
+      <dt>Refresh cadence</dt><dd>Every 10 hours</dd>
       <dt>Last refresh</dt><dd>{refreshed}</dd>
       <dt>Next due</dt><dd>{schedule}</dd>
       <dt>Latest check succeeded</dt><dd>{succeeded} of {len(sources)} sources</dd>
@@ -441,6 +486,78 @@ def listing_state(job, now):
     return "stale" if job["stale"] else "current"
 
 
+def _search_haystack(job):
+    pay = pay_info(job)
+    exp = experience_level(job)
+    sources = " ".join(str(src) for src in job.get("sources", ()) if src)
+    parts = [
+        str(job.get(key, ""))
+        for key in (
+            "title", "company", "location", "description", "category",
+            "eligibility", "employment", "project_budget", "pay", "salary",
+        )
+    ]
+    parts.extend((
+        sources,
+        option_label(job["category"]) if job.get("category") else "",
+        option_label(exp) if exp != "unspecified" else "",
+        pay["label"],
+        pay["status"] if pay["status"] != "unspecified" else "",
+    ))
+    return " ".join(part for part in parts if part).casefold()
+
+
+def _term_matches(term, haystack):
+    variants = SEARCH_ALIASES.get(term)
+    if variants:
+        return any(
+            (re.search(rf"\b{re.escape(alias)}\b", haystack) if len(alias) <= 2 else alias in haystack)
+            for alias in variants
+        )
+    return term in haystack
+
+
+def _parse_search_query(search):
+    """Parse search text into OR-groups of required terms plus excluded terms."""
+    groups = []
+    current = []
+    excluded = []
+    for match in SEARCH_TOKEN_RE.finditer(search):
+        neg_quote, quoted, bare = match.groups()
+        if quoted is not None:
+            term = quoted.casefold().strip()
+            if not term:
+                continue
+            if neg_quote:
+                excluded.append(term)
+            else:
+                current.append(term)
+            continue
+        if bare == "OR" and current:
+            groups.append(current)
+            current = []
+            continue
+        term = bare.casefold()
+        if term.startswith("-") and len(term) > 1:
+            excluded.append(term[1:])
+        elif term:
+            current.append(term)
+    if current:
+        groups.append(current)
+    return groups, excluded
+
+
+def _matches_search(job, groups, excluded):
+    if not groups and not excluded:
+        return True
+    haystack = _search_haystack(job)
+    if any(_term_matches(term, haystack) for term in excluded):
+        return False
+    if not groups:
+        return True
+    return any(all(_term_matches(term, haystack) for term in group) for group in groups)
+
+
 def catalog_section(jobs, resume, path, query, now):
     if path != "/saved":
         jobs = [
@@ -457,13 +574,26 @@ def catalog_section(jobs, resume, path, query, now):
         jobs = [job for job in jobs if job.get("employment") not in INTERNSHIP_TYPES]
     elif path == "/remote":
         jobs = [job for job in jobs if is_remote_listing(job)]
+    elif path == "/paid-work":
+        jobs = [
+            job for job in jobs
+            if not job["stale"]
+            and job.get("employment") in {"contract", "part-time"}
+            and job.get("eligibility") in {"worldwide", "india", "uncertain"}
+            and is_remote_listing(job)
+            and matches_pay(job, "paid")
+        ]
     selected = {key: query.get(key, [""])[0] for key in FILTERS}
     selected["employment"] = employment_group(selected["employment"])
-    sort = query.get("sort", ["newest"])[0] or "newest"
+    sort = query.get("sort", [DEFAULT_SORT])[0] or DEFAULT_SORT
     if sort not in SORT_OPTIONS:
         raise ValueError("Invalid sort mode")
+    raw_seed = query.get("seed", [""])[0]
+    if raw_seed and not SEED_RE.fullmatch(raw_seed):
+        raise ValueError("Invalid random seed")
+    seed = (raw_seed or secrets.token_hex(6)) if sort == "random" else ""
     search = query.get("q", [""])[0]
-    terms = search.casefold().split()
+    search_groups, search_excluded = _parse_search_query(search)
     options = {
         key: {str(job[key]) for job in jobs if job.get(key)}
         for key in ("category", "eligibility", "employment")
@@ -519,37 +649,40 @@ def catalog_section(jobs, resume, path, query, now):
             continue
         if selected["pay"] and not matches_pay(job, selected["pay"]):
             continue
-        searchable = " ".join(str(job.get(key, "")) for key in (
-            "title", "company", "location", "description", "category", "eligibility", "employment"
-        )).casefold()
-        if all(term in searchable for term in terms):
+        if _matches_search(job, search_groups, search_excluded):
             matched.append(job)
 
-    results = sort_entries(matched, sort, publication)
+    results = sort_entries(matched, sort, publication, seed=seed)
     filters = {key: value for key, value in {"q": search, **selected}.items() if value}
-    if sort != "newest":
+    if sort != DEFAULT_SORT:
         filters["sort"] = sort
     first = page_url(path, filters)
+    page_filters = {**filters, "seed": seed} if seed else filters
     after = query.get("after", [""])[0]
     results, cursor_fn = apply_cursor(results, sort, after)
-    target = page_url(path, {**filters, "after": after}) if after else first
+    target = page_url(path, {**page_filters, "after": after}) if after else page_url(path, page_filters)
     next_link = ""
     if len(results) > PAGE_SIZE:
         cursor = cursor_fn(results[PAGE_SIZE - 1])
-        next_page = escape(page_url(path, {**filters, "after": cursor}))
+        next_page = escape(page_url(path, {**page_filters, "after": cursor}))
         next_link = f'<a class="button" id="load-more" href="{next_page}">Load more</a>'
     cards = "".join(listing(job, resume, target, now) for _, job in results[:PAGE_SIZE])
     previous = f'<a href="{escape(first)}">Back to first page</a>' if after else ""
+    shuffle_link = (
+        f'<a class="button shuffle-button" href="{escape(first)}">Shuffle order</a>'
+        if sort == "random" else ""
+    )
+    seed_attr = f' data-seed="{escape(seed)}"' if seed else ""
     return f"""
 <section class="panel" aria-label="Catalog filters">
   <form class="filters" method="get" action="{path}">
-    <label class="search">Search listings<input type="search" name="q" value="{escape(search)}"></label>
+    <label class="search">Search listings<input type="search" name="q" value="{escape(search)}" placeholder="Keywords, skills, OR, -exclude"></label>
     {''.join(controls)}
     <div class="actions"><button class="primary">Search</button><a href="{path}">Reset</a></div>
   </form>
 </section>
-<section id="listings-section" aria-labelledby="listings-heading">
-  <div class="toolbar"><h2 id="listings-heading">Listings</h2><p class="meta">{escape(SORT_OPTIONS[sort])}</p></div>
+<section id="listings-section" aria-labelledby="listings-heading"{seed_attr}>
+  <div class="toolbar"><h2 id="listings-heading">Listings</h2><div class="toolbar-meta"><p class="meta">{escape(SORT_OPTIONS[sort])}</p>{shuffle_link}</div></div>
   <div id="listing-results">{cards}</div>
   {'' if cards else '<p class="panel">No listings match this search.</p>'}
   <div class="actions pagination">{previous}{next_link}</div>
@@ -582,9 +715,11 @@ def workspace_page(path, jobs, resume, query, dashboard=None):
     }
     notice = messages.get(query.get("refresh", [""])[0])
     status = f'<p class="notice" role="status">{notice}</p>' if notice else ""
-    heading = (f'<h1>{title}</h1><a href="#resume">Resume</a>' if path != "/sources" else f'<h1>{title}</h1>')
+    heading = f'<h1>{title}</h1>'
     if path == "/":
         heading = ""
+    elif path != "/sources":
+        heading += '<a href="#resume">Resume</a>'
     catalog = catalog_section(jobs, resume, path, query, now) if path != "/sources" else ""
     health = sources_section(*dashboard, path, now) if dashboard is not None else ""
     brand = '<h1>Internship Finder</h1>' if path == "/" else '<a class="brand" href="/">Internship Finder</a>'
@@ -609,7 +744,7 @@ def form_destination(target):
     allowed = {
         key: values[0]
         for key, values in query.items()
-        if key in {*FILTERS, "q", "sort", "after"} and not (key == "sort" and values[0] == "newest")
+        if key in {*FILTERS, "q", "sort", "seed", "after"} and not (key == "sort" and values[0] == DEFAULT_SORT)
     }
     return page_url(parts.path, allowed)
 
@@ -791,6 +926,8 @@ def scheduled_refresh(product, stop):
 def serve(product, port=8765):
     stop = Event()
     with CatalogServer(product, port) as server:
+        with product.store() as store:
+            import_openings(store)
         worker = Thread(target=scheduled_refresh, args=(product, stop), daemon=True)
         worker.start()
         print(f"Internship Finder is listening on http://127.0.0.1:{server.server_port}", flush=True)

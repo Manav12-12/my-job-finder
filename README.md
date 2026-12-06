@@ -1,6 +1,6 @@
 # Internship Finder
 
-A private local workspace for AI and cybersecurity jobs, internships, apprenticeships, and flexible work.
+A private local workspace for AI, cybersecurity, and software jobs, internships, apprenticeships, and remote freelance work.
 Saved listings, application tracking, and resume data live outside the repository.
 
 ## Run locally
@@ -16,11 +16,17 @@ Open `http://127.0.0.1:8765` in your browser.
 Use `serve --port 9000` to choose another port.
 Choose **Jobs** for other employment types, **Internships** for internships and apprenticeships together, **Remote** for remote-only listings, or **Saved** for your bookmarks.
 The home view combines all listing types.
-Search looks across listing titles, companies, locations, and descriptions.
+Open **Paid Work** for paid remote contracts and part-time openings available from India.
+Each listing offers **Apply on source**, **Save listing**, and **Mark applied**.
+The local server imports bundled manually checked leads at startup.
+Use the **Source** filter to show leads from a specific freelance platform or contract board.
+Marketplace leads with no stated deadline have a local recheck cutoff and disappear from active views after it.
+Search looks across listing titles, companies, locations, descriptions, sources, pay, and experience labels, with support for common tech aliases, quoted phrases, `OR` queries, and `-exclude` terms.
 Cards preview long descriptions and provide **Read full description** to expand them.
 Use the category, eligibility, employment, source, experience level (including **PhD / Doctoral**), pay, application, and listing-status filters alongside the sort selector to narrow and order results.
 With JavaScript enabled, changing a filter or sort selector updates the listings immediately in place while keeping **Search** and **Reset** working with or without scripts.
-Listings sort newest first with real source publication dates ranked ahead of source-updated and first-seen fallbacks.
+By default, listings appear in a source-diversified random order that refreshes on each load (with a **Shuffle order** button to re-shuffle in place), unless you sort by **Latest first** or another explicit order.
+When sorted by **Latest first**, real source publication dates rank ahead of source-updated and first-seen fallbacks.
 When publication is unknown, the card labels its source-updated or first-seen date separately.
 Dates with no supplied time zone use UTC for ordering and display their time zone as unspecified.
 
@@ -56,17 +62,41 @@ python -m internship_finder --data-dir ~/.internship-finder --config ./sources.j
 ```
 
 The server checks for a due refresh at startup and once a minute while running.
-It refreshes every 48 hours from the last completed refresh and catches up on startup if that time passed while the server was stopped.
-Use **Refresh sources** in the browser or the `refresh` command to run a refresh immediately and reset the 48-hour interval on completion.
+It refreshes every 10 hours from the last completed refresh and catches up on startup if that time passed while the server was stopped.
+Use **Refresh sources** in the browser or the `refresh` command to run a refresh immediately and reset the 10-hour interval on completion.
 Browser, scheduled, and CLI refreshes share a lock when using the same data directory.
-The **Sources** view shows the 48-hour cadence, last completed refresh, next due time, and each source's latest outcome, last attempt, last success, snapshot freshness, and listing count from its latest successful refresh.
+The **Sources** view shows the 10-hour cadence, last completed refresh, next due time, and each source's latest outcome, last attempt, last success, snapshot freshness, and listing count from its latest successful refresh.
 Configured sources awaiting their first attempt are identified explicitly.
 A source failure keeps its previous snapshot and allows other sources to refresh.
 A completed cycle with source errors still advances the schedule.
 The CLI returns a nonzero exit status if any source fails or if a forced refresh is already running.
 To refresh when the browser server is stopped, schedule `python -m internship_finder refresh --due` from the repository directory.
 Run it hourly from a user timer or cron.
-It uses the same persisted 48-hour interval and skips a refresh already in progress.
+It uses the same persisted 10-hour interval and skips a refresh already in progress.
+
+## Static deployment on GitHub Pages
+
+You can host the catalog online with zero local server using GitHub Pages and the included [pages.yml](.github/workflows/pages.yml) workflow.
+The workflow runs every 10 hours (`17 */10 * * *`), refreshes all configured sources, builds a static bundle into `dist/`, and deploys it via GitHub Pages.
+On the hosted site, your resume, saved listings, and applied flags are stored privately in your browser's `localStorage` and are never uploaded to GitHub.
+Use **Export backup (.json)** and **Import backup (.json)** in the **Resume & local data** panel to back up or move your browser state across devices.
+
+To enable GitHub Pages after pushing this repository to GitHub:
+
+1. Open **Settings -> Pages** in your GitHub repository and set **Source** to **GitHub Actions**.
+2. Open the **Actions** tab, select **Refresh and Deploy GitHub Pages**, and click **Run workflow** for the first deployment (subsequent refreshes run automatically every 10 hours).
+3. To carry over bookmarks and resume data from an existing local SQLite workspace, export a private backup and import it in the browser:
+
+```sh
+python -m internship_finder export-backup --output ~/internship-finder-backup.json
+```
+
+To build and preview the static bundle locally at any time:
+
+```sh
+python -m internship_finder export-static --output ./dist
+python -m http.server --directory ./dist 8080
+```
 
 ## Sources
 
@@ -91,12 +121,13 @@ The description is plain text, and multiple locations are joined with semicolons
   HTTP reads use a socket timeout and a response size limit.
   Request and feed parsing errors propagate to the caller.
 
-The filters select AI and machine learning or cybersecurity roles by title.
-The bundled employment filter keeps internships, apprenticeships, part-time roles, and contract roles.
+The filters select AI and machine learning, cybersecurity, and software/web development roles (keeping general software on ATS boards focused on internships, apprenticeships, part-time, and contract roles while capturing broad software freelance and remote work across freelance boards, forums, and social feeds).
+Upwork listings are excluded.
+The bundled employment filter keeps internships, apprenticeships, part-time roles, contract roles, and unspecified listings.
 The default geography filter keeps `worldwide`, `india`, `bengaluru-hybrid`, and `uncertain` listings.
 A bare remote label yields `uncertain` when there is no further geographic evidence.
 Add `restricted` to `filters.eligibility` to include listings with location constraints outside the target geography.
-The bundled `sources.json` enables 106 sources.
+The bundled `sources.json` enables 127 sources, including live freelance, social, forum, remote, and internship feeds from Freelancer.com, Reddit (`r/forhire`, `r/hiring`, `r/jobbit`, `r/remotejs`, `r/webdevjobs`, `r/RemoteJobs`, `r/internships`), Hacker News (`Who is hiring?` and `Seeking freelancer?`), Mastodon (`hachyderm.io` and `mastodon.social`), Lobste.rs, Internshala, Jobspresso, Python.org, Arbeitnow, We Work Remotely Programming, and SimplifyJobs New Grad alongside the existing ATS and internship feeds.
 Himalayas runs India-filtered internship searches for recent listings and targeted terms alongside its broader role keyword searches.
 The app also checks the Unstop public internship API, the SimplifyJobs Summer2027 and vanshb03 Summer2026 GitHub feeds, the InternScan India and global feeds, and ATRISI's structured employer posting.
 See [Source coverage](docs/source-coverage.md#bundled-internship-feeds) for query and filtering details.

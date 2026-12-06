@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
 from html.parser import HTMLParser
+from threading import Lock
 from time import sleep, time
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.error import HTTPError
@@ -23,9 +24,26 @@ ENDPOINTS = {
 GITHUB_INTERNSHIP_FEEDS = {
     "simplify": "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json",
     "simplify2026": "https://raw.githubusercontent.com/SimplifyJobs/Summer2026-Internships/dev/.github/scripts/listings.json",
+    "simplify_newgrad": "https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json",
     "vanshb03": "https://raw.githubusercontent.com/vanshb03/Summer2026-Internships/dev/.github/scripts/listings.json",
     "vanshb03_2027": "https://raw.githubusercontent.com/vanshb03/Summer2027-Internships/dev/.github/scripts/listings.json",
 }
+WEWORKREMOTELY_FEEDS = {
+    "all": "https://weworkremotely.com/remote-jobs.rss",
+    "programming": "https://weworkremotely.com/categories/remote-programming-jobs.rss",
+    "fullstack": "https://weworkremotely.com/categories/remote-full-stack-programming-jobs.rss",
+    "backend": "https://weworkremotely.com/categories/remote-back-end-programming-jobs.rss",
+    "frontend": "https://weworkremotely.com/categories/remote-front-end-programming-jobs.rss",
+    "devops": "https://weworkremotely.com/categories/remote-devops-sysadmin-jobs.rss",
+}
+INTERNSHALA_DEFAULT_CATEGORIES = (
+    "work-from-home-computer-science-internships",
+    "work-from-home-web-development-internships",
+    "work-from-home-software-development-internships",
+    "work-from-home-artificial-intelligence-ai-internships",
+    "work-from-home-cyber-security-internships",
+)
+FREELANCER_DEFAULT_JOBS = (3, 9, 13, 31, 69, 95, 116, 500, 613, 759, 1031, 1087, 1977, 2164, 2376)
 PUBLIC_FEEDS = {
     **GITHUB_INTERNSHIP_FEEDS,
     "remotive": "https://remotive.com/api/remote-jobs",
@@ -37,7 +55,19 @@ PUBLIC_FEEDS = {
     "atrisi": "https://atrisi.org/collaborate/ml-ai-intern",
     "remoteok": "https://remoteok.com/api",
     "workingnomads": "https://www.workingnomads.com/api/exposed_jobs/",
+    "freelancer": "https://www.freelancer.com/api/projects/0.1/projects/active/",
+    "reddit": "https://arctic-shift.photon-reddit.com/api/posts/search",
+    "hackernews": "https://hn.algolia.com/api/v1/search_by_date",
+    "mastodon": "https://mastodon.social/api/v1/timelines/tag/hiring",
+    "lobsters": "https://lobste.rs/t/job.json",
+    "internshala": "https://internshala.com/internships/",
+    "jobspresso": "https://jobspresso.co/feed/?post_type=job_listing",
+    "pythonorg": "https://www.python.org/jobs/feed/rss/",
+    "arbeitnow": "https://www.arbeitnow.com/api/job-board-api",
 }
+SOCIAL_AND_FREELANCE_PROVIDERS = {"reddit", "hackernews", "freelancer", "mastodon", "lobsters"}
+ATS_PROVIDERS = {"greenhouse", "lever", "ashby", "smartrecruiters"}
+BLOCKED_PLATFORM_HOSTS = ("upwork.com",)
 DEFAULT_ELIGIBILITIES = {"worldwide", "india", "uncertain", "bengaluru-hybrid"}
 PUBLICATION_FIELDS = {
     "greenhouse": "first_published",
@@ -45,12 +75,17 @@ PUBLICATION_FIELDS = {
     "remotive": "publication_date",
     "jobicy": "pubDate",
     "weworkremotely": "pubDate",
+    "jobspresso": "pubDate",
+    "pythonorg": "pubDate",
     "json": "published_at",
     "internscan": "posted",
     "atrisi": "datePosted",
     "remoteok": "date",
     "workingnomads": "pub_date",
     "smartrecruiters": "releasedDate",
+    "hackernews": "created_at",
+    "mastodon": "created_at",
+    "lobsters": "created_at",
 }
 ROLE_PATTERNS = {
     "cybersecurity": r"\b(?:cyber[\s-]*security|cyber[\s-]*defense|(?:application|cloud|information|product|offensive) security|"
@@ -62,7 +97,72 @@ ROLE_PATTERNS = {
                         r"applied scientist|research scientist\w*|research engineer\w*|computer vision|nlp|natural language processing|"
                         r"generative ai|llms?|data scien\w*|ai agents?|agentic|foundation models?|"
                         r"model (?:evaluation|training)|reinforcement learning|robotics research)\b",
+    "software": r"\b(?:software (?:engineer\w*|develop\w*|architect\w*|intern\w*|apprentice\w*|consult\w*)|"
+                r"full[\s-]*stack|front[\s-]*end|back[\s-]*end|"
+                r"(?:web|mobile|app|ios|android|game|api|plugin|bot|wordpress|shopify|freelance|python|"
+                r"javascript|typescript|react|node|php|java|ruby|go|golang|rust|flutter|cloud)\s+develop\w*|"
+                r"web (?:engineer\w*|app(?:lication)?s?|scrap\w*|automation)|"
+                r"mobile (?:engineer\w*|app(?:lication)?s?)|ios engineer\w*|android engineer\w*|"
+                r"devops|sre|site reliability|platform engineer\w*|infrastructure engineer\w*|cloud engineer\w*|"
+                r"systems? (?:engineer\w*|programm\w*)|embedded (?:engineer\w*|develop\w*|software)|"
+                r"data engineer\w*|analytics engineer\w*|database (?:engineer\w*|develop\w*)|"
+                r"api (?:integrat\w*|engineer\w*)|automation (?:engineer\w*|script\w*)|"
+                r"qa (?:engineer\w*|automation)|test automation|sdet|blockchain|smart contract\w*|web3|"
+                r"python|javascript|typescript|react(?:\.?js)?|next\.?js|vue(?:\.?js)?|angular|svelte|"
+                r"node\.?js|django|flask|fastapi|golang|rust|kotlin|swift|flutter|react native|"
+                r"c\+\+|c#|dotnet|\.net|ruby on rails|php|laravel|wordpress|shopify|graphql|postgresql|"
+                r"programmer|coder|coding|saas|web scraper|chrome extension|browser extension|rest api)\b",
 }
+NON_TECH_TITLE = re.compile(
+    r"\b(?:sales|account executive|business development|bdr|sdr|recruiter|recruiting|"
+    r"talent acquisition|marketing|social media|video editor|video editing|reels|tiktok|youtube|"
+    r"scriptwriter|graphic design\w*|industrial design\w*|product rendering|3d artist|animator|"
+    r"copywriter|content (?:writer|developer|creator|manager)|customer success|customer support|"
+    r"virtual assistant|bookkeep\w*|accountant|human resources|hr manager|legal counsel|"
+    r"paralegal|lawyer|attorney|investment banking|m&a|physician|nurse|dentist|pharmacist|"
+    r"real estate|cold call\w*|appointment setter|commission[\s-]*only|"
+    r"referral partner|girlfriend experience|illustration|mecha art|photography|translation|"
+    r"voice actor|podcast|tutor(?:ing)?)\b",
+    re.I,
+)
+REDDIT_FOR_HIRE_RE = re.compile(
+    r"(?:\[\s*(?:for\s*hire|portfolio|offer|promo)\s*\]|\bfor\s+hire\b|\bopen\s+to\s+work\b|\bavailable\s+for\s+(?:hire|work)\b|"
+    r"\blooking\s+for\s+(?:a\s+|an\s+|my\s+)?(?:job|work|clients|projects?|freelance\s+work|remote\s+(?:job|work|role)|internship|role|opportunities)\b|"
+    r"\bseeking\s+(?:a\s+|an\s+)?(?:job|work|role|internship|clients|opportunities)\b|\bhire\s+me\b|"
+    r"\bi\s+(?:build|finish|create|design|develop|make|offer)\b|\bmy\s+(?:portfolio|services)\b|"
+    r"\bposition\s+(?:has\s+been\s+)?filled\b|\bclosed\b)",
+    re.I,
+)
+REDDIT_HIRING_RE = re.compile(
+    r"(?:\[\s*hiring\s*\]|\bhiring\b|\blooking\s+for\s+(?:a|an|experienced|remote|freelance|part[\s-]*time|contract)?\s*"
+    r"(?:[\w./+#-]+\s+){0,3}(?:dev(?:eloper)?s?|engineers?|programmers?|coders?|freelancers?|contractors?|interns?|specialists?|experts?)|"
+    r"\bneed\s+(?:a|an)\s+(?:[\w./+#-]+\s+){0,3}(?:dev(?:eloper)?s?|engineers?|programmers?|coders?|freelancers?|website|web\s+app|script|scraper|bot|api)|"
+    r"\b(?:dev(?:eloper)?|engineer|programmer|freelancer)\s+needed\b|"
+    r"\bseeking\s+(?:a|an)?\s*(?:[\w./+#-]+\s+){0,2}(?:dev(?:eloper)?s?|engineers?|freelancers?|contractors?)\b|"
+    r"\bpaid\s+(?:remote\s+)?(?:internship|gig|project|contract|task)\b)",
+    re.I,
+)
+MASTODON_SEEKER_RE = re.compile(
+    r"(?:#forhire|#opentowork|\bopen\s+to\s+work\b|\blooking\s+for\s+(?:a\s+|my\s+next\s+)?(?:job|role|work|clients|internship)\b|"
+    r"\bseeking\s+(?:a\s+|my\s+next\s+)?(?:job|role|work|internship)\b|\bavailable\s+for\s+(?:hire|work|freelance)\b|"
+    r"\bhire\s+me\b|\bi(?:'m| am)\s+a\s+freelance\b)",
+    re.I,
+)
+MASTODON_HIRING_RE = re.compile(
+    r"(?:\bhiring\b|\bwe(?:'re| are)\s+(?:looking\s+for|seeking|recruiting)\b|\bopen\s+(?:role|position)\b|"
+    r"\bapply\s+(?:here|now|at)\b|\b(?:remote|freelance|contract)\s+(?:job|role|position|opportunity|gig)\b|"
+    r"\binternship\b|\bcontract\s+role\b)",
+    re.I,
+)
+PROJECT_BUDGET_RE = re.compile(
+    r"(?:\b(?:budget|fixed(?:\s+price)?|paying|pay|compensation|bounty|price|offering)\s*(?:is|of|:|-|–)?\s*"
+    r"(?P<c1>us\$|\$|₹|€|£|\busd\b|\binr\b|\beur\b|\bgbp\b)\s*"
+    r"(?P<a1>\d+(?:,\d{2,3})*(?:\.\d+)?)(?:\s*(?:-|–|to)\s*(?:us\$|\$|₹|€|£)?\s*(?P<a2>\d+(?:,\d{2,3})*(?:\.\d+)?))?"
+    r"(?!\s*(?:/|per\s+(?:hr|hour|mo|month|yr|year|wk|week)|k\b|m\b|b\b|million|billion|%))|"
+    r"(?P<c2>us\$|\$|₹|€|£)\s*(?P<b1>\d+(?:,\d{2,3})*)(?:\s*(?:-|–|to)\s*(?:us\$|\$|₹|€|£)?\s*(?P<b2>\d+(?:,\d{2,3})*))?"
+    r"\s*(?:fixed|flat|total|budget|project|bounty)\b)",
+    re.I,
+)
 GENERIC_INTERN_TITLE = re.compile(
     r"\b(?:software|data|developer|summer|winter|spring|fall|graduate|student|"
     r"science|research|engineering|technical|analyst|security|cyber|ai|ml)"
@@ -199,6 +299,52 @@ def _http_url(value):
         return False
 
 
+def _is_blocked_platform(value):
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        host = (urlsplit(value).hostname or "").lower()
+    except ValueError:
+        return False
+    return any(host == blocked or host.endswith(f".{blocked}") for blocked in BLOCKED_PLATFORM_HOSTS)
+
+
+def _extract_project_budget(text):
+    if not text:
+        return ""
+    match = PROJECT_BUDGET_RE.search(text)
+    if not match:
+        return ""
+    currency = (match.group("c1") or match.group("c2") or "").strip()
+    low = match.group("a1") or match.group("b1") or ""
+    high = match.group("a2") or match.group("b2") or ""
+    if not low:
+        return ""
+    try:
+        low_num = float(low.replace(",", ""))
+    except ValueError:
+        return ""
+    if low_num <= 0 or low_num > 500_000:
+        return ""
+    cur_norm = currency.upper()
+    prefix = {"US$": "$", "USD": "$", "INR": "₹", "EUR": "€", "GBP": "£"}.get(cur_norm, currency)
+    if high:
+        return f"{prefix}{low}-{prefix}{high}"
+    return f"{prefix}{low}"
+
+
+def _extract_external_url(html_or_text, *, skip_hosts=()):
+    for match in re.finditer(r'https?://[^\s<>"\')]+', html_or_text or ""):
+        candidate = match.group(0).rstrip(".,;:!?)")
+        if not _http_url(candidate) or _is_blocked_platform(candidate):
+            continue
+        host = (urlsplit(candidate).hostname or "").lower()
+        if any(host == skip or host.endswith(f".{skip}") for skip in skip_hosts):
+            continue
+        return candidate
+    return ""
+
+
 def _bounded_int(config, key, default, maximum):
     value = config.get(key, default)
     if type(value) is not int or not 1 <= value <= maximum:
@@ -206,12 +352,12 @@ def _bounded_int(config, key, default, maximum):
     return value
 
 
-def _read(url, timeout, max_bytes):
+def _read(url, timeout, max_bytes, *, user_agent=None):
     if not _http_url(url):
         raise ValueError(f"Invalid HTTP(S) feed URL: {url!r}")
     request = Request(url, headers={
-        "User-Agent": "InternshipFinder/1.0",
-        "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/html",
+        "User-Agent": user_agent or "InternshipFinder/2.0 (Mozilla/5.0 compatible)",
+        "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/html, */*",
     })
     with urlopen(request, timeout=timeout) as response:
         body = response.read(max_bytes + 1)
@@ -271,6 +417,101 @@ class JobPostingMarkup(HTMLParser):
         self.postings.extend(row for row in rows if _object(row).get("@type") == "JobPosting")
 
 
+class _InternshalaParser(HTMLParser):
+    """Extract structured internship cards from Internshala listing pages."""
+
+    _VOID_TAGS = {
+        "area", "base", "br", "col", "embed", "hr", "img",
+        "input", "link", "meta", "param", "source", "track", "wbr",
+    }
+
+    def __init__(self, base_url):
+        super().__init__()
+        self.base_url = base_url
+        self.cards = []
+        self._card = None
+        self._card_depth = 0
+        self._capture = None
+        self._capture_depth = 0
+        self._buf = []
+
+    def _has_class(self, attrs_dict, token):
+        return token in attrs_dict.get("class", "").split()
+
+    def handle_starttag(self, tag, attrs):
+        attrs_dict = dict(attrs)
+        is_void = tag in self._VOID_TAGS
+        if self._card is None:
+            if tag == "div" and self._has_class(attrs_dict, "individual_internship"):
+                href = _text(attrs_dict.get("data-href"))
+                self._card = {
+                    "title": "",
+                    "url": urljoin(self.base_url, href) if href else "",
+                    "company": "",
+                    "location": "",
+                    "pay": "",
+                    "duration": "",
+                    "about": "",
+                    "skills": [],
+                }
+                self._card_depth = 1
+            return
+
+        if not is_void:
+            self._card_depth += 1
+        if self._capture is not None:
+            if not is_void:
+                self._capture_depth += 1
+            return
+
+        if is_void:
+            return
+        if tag == "a" and self._has_class(attrs_dict, "job-title-href"):
+            href = _text(attrs_dict.get("href"))
+            if href:
+                self._card["url"] = urljoin(self.base_url, href)
+            self._start_capture("title")
+        elif tag == "p" and self._has_class(attrs_dict, "company-name"):
+            self._start_capture("company")
+        elif tag == "div" and self._has_class(attrs_dict, "locations"):
+            self._start_capture("location")
+        elif tag == "span" and self._has_class(attrs_dict, "stipend"):
+            self._start_capture("pay")
+        elif tag == "div" and self._has_class(attrs_dict, "about_job"):
+            self._start_capture("about")
+        elif tag == "div" and self._has_class(attrs_dict, "job_skill"):
+            self._start_capture("skill")
+
+    def _start_capture(self, field):
+        self._capture = field
+        self._capture_depth = 1
+        self._buf = []
+
+    def handle_data(self, data):
+        if self._capture is not None:
+            self._buf.append(data)
+
+    def handle_endtag(self, tag):
+        if self._card is None or tag in self._VOID_TAGS:
+            return
+        if self._capture is not None:
+            self._capture_depth -= 1
+            if self._capture_depth == 0:
+                value = " ".join("".join(self._buf).split())
+                if value:
+                    if self._capture == "skill":
+                        self._card["skills"].append(value)
+                    elif not self._card[self._capture]:
+                        self._card[self._capture] = value
+                self._capture = None
+                self._buf = []
+        self._card_depth -= 1
+        if self._card_depth == 0:
+            if self._card["title"] and self._card["url"]:
+                self.cards.append(self._card)
+            self._card = None
+
+
 def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
     if provider in {"json", "rss"}:
         if source.get("authorized") is not True:
@@ -280,6 +521,11 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         url = PUBLIC_FEEDS[provider]
         if provider == "internscan" and source.get("scope") == "global":
             url = "https://internscan.vercel.app/api/active.json"
+        elif provider == "weworkremotely":
+            feed_name = _text(source.get("feed")) or "all"
+            if feed_name not in WEWORKREMOTELY_FEEDS:
+                raise ValueError(f"Unsupported We Work Remotely feed: {feed_name!r}")
+            url = WEWORKREMOTELY_FEEDS[feed_name]
     else:
         board = _text(source.get("board"))
         if not re.fullmatch(r"[\w-]+", board, re.ASCII):
@@ -313,7 +559,13 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
 
     if provider == "unstop":
         pages = _bounded_int(source, "max_pages", min(3, max_pages), max_pages)
-        for term in ("machine learning", "artificial intelligence", "cybersecurity", "data science", "deep learning"):
+        terms = source.get(
+            "queries",
+            ("machine learning", "artificial intelligence", "cybersecurity", "data science", "deep learning"),
+        )
+        if not isinstance(terms, (list, tuple)) or not terms or any(not _text(term) for term in terms):
+            raise ValueError("Unstop queries must be a nonempty list of search terms")
+        for term in dict.fromkeys(terms):
             for page in range(1, pages + 1):
                 query = urlencode({
                     "opportunity": "internships", "per_page": 50, "searchTerm": term, "page": page,
@@ -333,12 +585,13 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         queries = source.get("queries", ["machine learning", "cybersecurity", "ai research", "agentic ai"])
         if not isinstance(queries, list) or not queries or any(not _text(term) for term in queries):
             raise ValueError("Himalayas queries must be a nonempty list of search terms")
+        pages = _bounded_int(source, "max_pages", max_pages, max_pages)
         searches = [(term, "Intern,Part Time,Contractor,Temporary") for term in dict.fromkeys(queries)]
         if source.get("internship_search") is True:
             internship_terms = ("", "machine learning", "ai", "cybersecurity", "security", "research")
             searches = [(term, "Intern") for term in internship_terms] + searches
         for term, employment in searches:
-            for page in range(1, max_pages + 1):
+            for page in range(1, pages + 1):
                 params = {
                     "q": term, "country": "IN", "page": page,
                     "employment_type": employment,
@@ -356,6 +609,117 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
                     break
         return
 
+    if provider == "freelancer":
+        limit = _bounded_int(source, "limit", 60, 100)
+        job_ids = source.get("jobs", list(FREELANCER_DEFAULT_JOBS))
+        if not isinstance(job_ids, list) or not job_ids or any(type(j) is not int or j <= 0 for j in job_ids):
+            raise ValueError("Freelancer jobs must be a nonempty list of positive integers")
+        params = [
+            ("limit", str(limit)),
+            ("full_description", "true"),
+            ("job_details", "true"),
+            *(("jobs[]", str(job_id)) for job_id in job_ids),
+        ]
+        payload = json.loads(_read(f"{url}?{urlencode(params)}", timeout, max_bytes))
+        rows = _object(_object(payload).get("result")).get("projects")
+        if not isinstance(rows, list):
+            raise ValueError("Expected a list of Freelancer projects")
+        yield from rows
+        return
+
+    if provider == "reddit":
+        subreddit = _text(source.get("subreddit"))
+        if not re.fullmatch(r"[A-Za-z0-9_]{2,32}", subreddit):
+            raise ValueError(f"Invalid Reddit subreddit: {subreddit!r}")
+        limit = _bounded_int(source, "limit", 100, 100)
+        params = {"subreddit": subreddit, "limit": limit, "sort": "desc"}
+        title_filter = _text(source.get("title_filter"))
+        if title_filter:
+            try:
+                body = _read_reddit(f"{url}?{urlencode({**params, 'title': title_filter})}", timeout, max_bytes)
+            except HTTPError as error:
+                if error.code != 422:
+                    raise
+                body = _read_reddit(f"{url}?{urlencode(params)}", timeout, max_bytes)
+        else:
+            body = _read_reddit(f"{url}?{urlencode(params)}", timeout, max_bytes)
+        payload = json.loads(body)
+        rows = _object(payload).get("data")
+        if not isinstance(rows, list):
+            raise ValueError("Expected a list of Reddit posts")
+        yield from rows
+        return
+
+    if provider == "hackernews":
+        mode = _text(source.get("mode")) or "hiring"
+        if mode not in {"hiring", "freelancer"}:
+            raise ValueError(f"Unsupported Hacker News mode: {mode!r}")
+        story_query = "Who is hiring" if mode == "hiring" else "Seeking freelancer"
+        story_params = urlencode({
+            "query": story_query,
+            "tags": "story,author_whoishiring",
+            "hitsPerPage": 5,
+        })
+        stories = _object(json.loads(_read(f"{url}?{story_params}", timeout, max_bytes))).get("hits")
+        if not isinstance(stories, list):
+            raise ValueError("Expected a list of Hacker News stories")
+        expected_phrase = "who is hiring" if mode == "hiring" else "seeking freelancer"
+        target_story = next(
+            (s for s in stories if isinstance(s, dict) and expected_phrase in _text(s.get("title")).lower()),
+            None,
+        )
+        if not target_story or not _text(str(target_story.get("objectID", ""))):
+            return
+        story_id = str(target_story["objectID"])
+        pages = _bounded_int(source, "max_pages", min(2, max_pages), max_pages)
+        for page in range(pages):
+            comment_params = urlencode({
+                "tags": f"comment,story_{story_id}",
+                "hitsPerPage": 100,
+                "page": page,
+            })
+            payload = _object(json.loads(_read(f"{url}?{comment_params}", timeout, max_bytes)))
+            hits = payload.get("hits")
+            if not isinstance(hits, list):
+                raise ValueError("Expected a list of Hacker News comments")
+            for hit in hits:
+                if isinstance(hit, dict) and str(hit.get("parent_id", "")) == story_id:
+                    yield {**hit, "_hn_mode": mode}
+            nb_pages = payload.get("nbPages")
+            if not hits or (type(nb_pages) is int and page + 1 >= nb_pages):
+                break
+        return
+
+    if provider == "mastodon":
+        instance = _text(source.get("instance")) or "mastodon.social"
+        tag = _text(source.get("tag")) or "hiring"
+        if not re.fullmatch(r"[A-Za-z0-9.-]{3,128}", instance) or ".." in instance:
+            raise ValueError(f"Invalid Mastodon instance: {instance!r}")
+        if not re.fullmatch(r"[A-Za-z0-9_]{1,64}", tag):
+            raise ValueError(f"Invalid Mastodon tag: {tag!r}")
+        limit = _bounded_int(source, "limit", 40, 40)
+        tag_url = f"https://{instance}/api/v1/timelines/tag/{quote(tag, safe='')}?limit={limit}"
+        rows = json.loads(_read(tag_url, timeout, max_bytes))
+        if not isinstance(rows, list):
+            raise ValueError("Expected a list of Mastodon posts")
+        yield from rows
+        return
+
+    if provider == "internshala":
+        categories = source.get("categories", list(INTERNSHALA_DEFAULT_CATEGORIES))
+        if not isinstance(categories, list) or not categories or any(
+            not re.fullmatch(r"[a-z0-9-]+", _text(slug)) for slug in categories
+        ):
+            raise ValueError("Internshala categories must be a nonempty list of URL slugs")
+        for slug in dict.fromkeys(categories):
+            page_url = f"{url}{slug}/"
+            body = _read(page_url, timeout, max_bytes)
+            parser = _InternshalaParser("https://internshala.com")
+            parser.feed(body.decode("utf-8", "replace"))
+            parser.close()
+            yield from parser.cards
+        return
+
     try:
         body = _read(url, timeout, max_bytes)
     except HTTPError as error:
@@ -370,21 +734,46 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
             raise ValueError("ATRISI career page has no readable JobPosting metadata")
         yield from parser.postings
         return
-    if provider in {"rss", "weworkremotely"}:
+    if provider in {"rss", "weworkremotely", "jobspresso", "pythonorg"}:
         yield from _rss_rows(body, url)
         return
     payload = json.loads(body)
     if (
         provider in GITHUB_INTERNSHIP_FEEDS
-        or provider in {"remoteok", "workingnomads"}
+        or provider in {"remoteok", "workingnomads", "lobsters"}
         or (provider == "json" and isinstance(payload, list))
     ):
         rows = payload
+    elif provider == "arbeitnow":
+        rows = _object(payload).get("data")
     else:
         rows = _object(payload).get("jobs")
     if not isinstance(rows, list):
         raise ValueError(f"Expected a list of {provider} postings")
     yield from rows
+
+
+_REDDIT_LOCK = Lock()
+_REDDIT_LAST_CALL = 0.0
+
+
+def _read_reddit(url, timeout, max_bytes):
+    global _REDDIT_LAST_CALL
+    for attempt in range(2):
+        with _REDDIT_LOCK:
+            wait = 0.6 - (time() - _REDDIT_LAST_CALL)
+            if wait > 0:
+                sleep(wait)
+            try:
+                body = _read(url, timeout, max_bytes)
+                _REDDIT_LAST_CALL = time()
+                return body
+            except HTTPError as error:
+                _REDDIT_LAST_CALL = time()
+                if error.code in (422, 429) and attempt == 0:
+                    sleep(1.5)
+                    continue
+                raise
 
 
 def _read_himalayas(url, timeout, max_bytes):
@@ -470,15 +859,24 @@ def _is_low_quality(title, company, description):
     return False
 
 
+def _epoch_to_iso(value):
+    if type(value) in (int, float) and 0 < value < 10_000_000_000:
+        try:
+            return datetime.fromtimestamp(value, timezone.utc).isoformat().replace("+00:00", "Z")
+        except (ValueError, OverflowError, OSError):
+            return None
+    return None
+
+
 def _published_at(row, provider):
     if provider in GITHUB_INTERNSHIP_FEEDS:
-        epoch = row.get("date_posted")
-        if type(epoch) in (int, float):
-            try:
-                return datetime.fromtimestamp(epoch, timezone.utc).isoformat().replace("+00:00", "Z")
-            except (ValueError, OverflowError, OSError):
-                pass
-        return None
+        return _epoch_to_iso(row.get("date_posted"))
+    if provider == "freelancer":
+        return _epoch_to_iso(row.get("time_submitted"))
+    if provider == "reddit":
+        return _epoch_to_iso(row.get("created_utc"))
+    if provider == "arbeitnow":
+        return _epoch_to_iso(row.get("created_at"))
     if provider == "unstop":
         for field in ("approved_date", "updated_at"):
             parsed = _parse_unstop_timestamp(row.get(field))
@@ -495,7 +893,7 @@ def _published_at(row, provider):
     try:
         if provider in {"atrisi", "internscan"} and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
             return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
-        if provider in {"rss", "weworkremotely"} and row.get("pubDate"):
+        if provider in {"rss", "weworkremotely", "jobspresso", "pythonorg"} and row.get("pubDate"):
             published = parsedate_to_datetime(value)
         else:
             if not re.match(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}", value):
@@ -510,12 +908,348 @@ def _published_at(row, provider):
     return None
 
 
+def _freelancer_budget(row):
+    budget = _object(row.get("budget"))
+    currency = _object(row.get("currency"))
+    low = budget.get("minimum")
+    high = budget.get("maximum")
+    low = float(low) if type(low) in (int, float) and low > 0 else None
+    high = float(high) if type(high) in (int, float) and high > 0 else None
+    if low is None and high is None:
+        return "", ""
+    code = _text(currency.get("code")).upper()
+    sign = _text(currency.get("sign"))
+    prefix = sign if code in {"USD", "INR", "EUR", "GBP"} and sign else (f"{code} " if code else "$")
+    def _fmt(val):
+        return f"{int(val):,}" if val == int(val) else f"{val:,.2f}"
+    if low is not None and high is not None and high > low:
+        amount = f"{prefix}{_fmt(low)}-{prefix}{_fmt(high)}"
+    else:
+        amount = f"{prefix}{_fmt(low if low is not None else high)}"
+    if _text(row.get("type")).lower() == "hourly":
+        return f"{amount}/hr", ""
+    return "", amount
+
+
+def _parse_hn_comment(row):
+    mode = _text(row.get("_hn_mode")) or "hiring"
+    object_id = _text(str(row.get("objectID", "")))
+    if not object_id:
+        return None
+    text = _plain(row.get("comment_text"))
+    if not text or len(text) < 25:
+        return None
+    if re.search(r"\b(?:position\s+(?:has\s+been\s+)?filled|seeking\s+work)\b", text[:160], re.I):
+        return None
+    if mode == "freelancer" and not re.search(r"\bseeking\s+freelancer\b", text[:160], re.I):
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    header = lines[0]
+    parts = [part.strip() for part in header.split("|") if part.strip()]
+    company = ""
+    title = ""
+    location = ""
+    workplace = ""
+    employment = ""
+    if len(parts) >= 2:
+        company = parts[0][:80]
+        if re.search(r"\bseeking\s+freelancer\b", company, re.I) and len(parts) >= 3:
+            company = parts[1][:80]
+            rest = parts[2:]
+        else:
+            rest = parts[1:]
+        for part in rest:
+            if not title and not re.fullmatch(
+                r"(?:remote|onsite|on-site|hybrid|full[\s-]*time|part[\s-]*time|contract|freelance|visa|worldwide|global|us|usa|uk|eu|india|europe)",
+                part,
+                re.I,
+            ):
+                title = part[:140]
+            if re.search(r"\b(?:remote|worldwide|anywhere|india|us|usa|uk|eu|europe|san francisco|new york|london|berlin|bangalore|bengaluru)\b", part, re.I):
+                location = "; ".join(filter(None, (location, part)))
+            if re.search(r"\bremote\b", part, re.I):
+                workplace = "remote"
+            elif re.search(r"\bhybrid\b", part, re.I) and not workplace:
+                workplace = "hybrid"
+            elif re.search(r"\b(?:onsite|on-site)\b", part, re.I) and not workplace:
+                workplace = "onsite"
+            if re.search(r"\b(?:intern(?:ship)?|apprentice|part[\s-]*time|contract|freelance|full[\s-]*time)\b", part, re.I):
+                employment = " ".join(filter(None, (employment, part)))
+    if not title:
+        title = header[:120]
+    if not company:
+        author = _text(row.get("author"))
+        company = f"HN ({author})" if author else "Hacker News"
+    if mode == "freelancer" and not employment:
+        employment = "contract"
+    if not workplace and re.search(r"\bremote\b", text[:400], re.I):
+        workplace = "remote"
+    apply_url = _extract_external_url(row.get("comment_text") or "", skip_hosts=("ycombinator.com",))
+    fields = {
+        "title": title,
+        "company": company,
+        "url": f"https://news.ycombinator.com/item?id={object_id}",
+        "description": text,
+        "location": location or ("Remote" if workplace == "remote" else ""),
+        "workplace": workplace,
+        "employment": employment,
+    }
+    if apply_url:
+        fields["apply_url"] = apply_url
+    budget = _extract_project_budget(text)
+    if budget:
+        fields["project_budget"] = budget
+    return fields
+
+
+def _parse_reddit_post(row, source):
+    subreddit = _text(row.get("subreddit") or _object(source).get("subreddit"))
+    title = unescape(_text(row.get("title")))
+    permalink = _text(row.get("permalink"))
+    selftext = unescape(_text(row.get("selftext")))
+    flair = _text(row.get("link_flair_text"))
+    if not title or not permalink or selftext in {"[deleted]", "[removed]"}:
+        return None
+    if REDDIT_FOR_HIRE_RE.search(flair) or REDDIT_FOR_HIRE_RE.search(title):
+        return None
+    if title.rstrip().endswith("?") and not re.search(r"\[\s*hiring\s*\]", title, re.I):
+        return None
+    has_hiring_flair = bool(re.search(r"\bhiring\b", flair, re.I) and not re.search(r"\bfor\s*hire\b", flair, re.I))
+    if not has_hiring_flair and not REDDIT_HIRING_RE.search(title):
+        return None
+    url = urljoin("https://www.reddit.com", permalink)
+    external = _text(row.get("url"))
+    apply_url = ""
+    if _http_url(external):
+        host = (urlsplit(external).hostname or "").lower()
+        if not (host.endswith("reddit.com") or host == "redd.it" or host.endswith(".redd.it")):
+            apply_url = external
+    if not apply_url:
+        apply_url = _extract_external_url(selftext, skip_hosts=("reddit.com", "redd.it"))
+    author = _text(row.get("author"))
+    company = f"Reddit r/{subreddit} (u/{author})" if author and author != "[deleted]" else f"Reddit r/{subreddit}"
+    combined = f"{title}\n{selftext}"
+    workplace = "remote"
+    if re.search(r"\b(?:on[\s-]?site\s+only|in[\s-]?office\s+only|no\s+remote)\b", combined, re.I):
+        workplace = "onsite"
+    location = ""
+    if re.search(r"\b(?:worldwide|global|anywhere|international)\b", combined, re.I):
+        location = "Worldwide remote"
+    elif re.search(INDIA, combined, re.I):
+        location = "Remote - India"
+    else:
+        location = "Remote"
+    # Respect explicit US/UK/EU/Canada-only markers in title so eligibility filters them accurately.
+    if re.search(r"\[\s*(?:us|usa|uk|eu|ca|canada)\s*\]|\b(?:us|usa|uk|eu|canada)\s+only\b", title, re.I):
+        loc_match = re.search(r"\[\s*(us|usa|uk|eu|ca|canada)\s*\]|\b(us|usa|uk|eu|canada)\s+only\b", title, re.I)
+        region_tag = (loc_match.group(1) or loc_match.group(2)).upper()
+        location = f"Remote - {region_tag}"
+    employment = ""
+    if subreddit.lower() == "internships" or re.search(r"\b(?:intern(?:ship)?s?|apprentice)\b", title, re.I):
+        employment = "internship"
+    elif re.search(r"\bpart[\s-]*time\b", combined, re.I):
+        employment = "part-time"
+    elif re.search(r"\b(?:freelance|contract(?:or)?|gig|bounty|one[\s-]*off|project[\s-]*based|fixed[\s-]*price)\b", combined, re.I):
+        employment = "contract"
+    elif subreddit.lower() in {"forhire", "hiring", "jobbit"} and not re.search(r"\bfull[\s-]*time\b", title, re.I):
+        employment = "contract"
+    fields = {
+        "title": title,
+        "company": company,
+        "url": url,
+        "description": selftext or title,
+        "location": location,
+        "workplace": workplace,
+        "employment": employment,
+    }
+    if apply_url:
+        fields["apply_url"] = apply_url
+    budget = _extract_project_budget(combined)
+    if budget:
+        fields["project_budget"] = budget
+    return fields
+
+
+def _parse_mastodon_post(row, source):
+    if row.get("reblog") is not None or row.get("in_reply_to_id") is not None:
+        return None
+    html_content = _text(row.get("content"))
+    text = _plain(html_content)
+    url = _text(row.get("url"))
+    if not text or not _http_url(url):
+        return None
+    if MASTODON_SEEKER_RE.search(text) or not MASTODON_HIRING_RE.search(text):
+        return None
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    title = re.sub(r"(?:\s+#\w+)+$", "", lines[0]).strip()[:140]
+    if not title:
+        title = text[:120]
+    account = _object(row.get("account"))
+    instance = _text(_object(source).get("instance")) or "mastodon.social"
+    acct = _text(account.get("display_name")) or _text(account.get("acct")) or "Mastodon"
+    company = f"{acct} (Mastodon)"
+    skip_hosts = (instance, (urlsplit(url).hostname or "").lower())
+    apply_url = ""
+    for match in re.finditer(r'href="(https?://[^"]+)"', html_content):
+        candidate = unescape(match.group(1))
+        if "/tags/" in candidate or "/@" in candidate:
+            continue
+        if _is_blocked_platform(candidate):
+            return None
+        host = (urlsplit(candidate).hostname or "").lower()
+        if host in skip_hosts:
+            continue
+        if _http_url(candidate):
+            apply_url = candidate
+            break
+    workplace = "remote" if re.search(r"\b(?:remote|distributed|wfh|freelance|anywhere)\b", text, re.I) else ""
+    location = "Remote" if workplace == "remote" else ""
+    if re.search(r"\b(?:worldwide|anywhere in the world|global remote)\b", text, re.I):
+        location = "Worldwide remote"
+    elif re.search(INDIA, text, re.I):
+        location = "Remote - India" if workplace == "remote" else "India"
+    employment = ""
+    if re.search(r"\b(?:intern(?:ship)?s?|apprentice)\b", text, re.I):
+        employment = "internship"
+    elif re.search(r"\bpart[\s-]*time\b", text, re.I):
+        employment = "part-time"
+    elif re.search(r"\b(?:freelance|contract(?:or)?)\b", text, re.I):
+        employment = "contract"
+    fields = {
+        "title": title,
+        "company": company,
+        "url": url,
+        "description": text,
+        "location": location,
+        "workplace": workplace,
+        "employment": employment,
+    }
+    if apply_url:
+        fields["apply_url"] = apply_url
+    budget = _extract_project_budget(text)
+    if budget:
+        fields["project_budget"] = budget
+    return fields
+
+
 def _provider_fields(row, provider, source=None):
     """Map provider fields to import fields before applying shared normalization."""
     if provider in GITHUB_INTERNSHIP_FEEDS:
+        employment = "internship" if provider != "simplify_newgrad" else ""
         return {
             "company": row.get("company_name"), "title": row.get("title"), "url": row.get("url"),
-            "locations": row.get("locations"), "employment": "internship",
+            "locations": row.get("locations"), "employment": employment,
+        }
+    if provider == "freelancer":
+        if _text(row.get("status")).lower() not in {"", "active"}:
+            return {}
+        seo_url = _text(row.get("seo_url")).lstrip("/")
+        if not seo_url:
+            return {}
+        skills = [
+            _text(_object(item).get("name"))
+            for item in _array(row.get("jobs"))
+            if _text(_object(item).get("name"))
+        ]
+        desc = _text(row.get("description") or row.get("preview_description"))
+        if skills:
+            desc = "\n".join(filter(None, (desc, "Skills: " + ", ".join(skills))))
+        pay, project_budget = _freelancer_budget(row)
+        fields = {
+            "title": row.get("title"),
+            "company": "Freelancer client",
+            "url": f"https://www.freelancer.com/projects/{seo_url}",
+            "description": desc,
+            "location": "Worldwide remote",
+            "workplace": "remote",
+            "eligibility": "worldwide",
+            "employment": "contract",
+        }
+        if pay:
+            fields["pay"] = pay
+        if project_budget:
+            fields["project_budget"] = project_budget
+        return fields
+    if provider == "reddit":
+        return _parse_reddit_post(row, source) or {}
+    if provider == "hackernews":
+        return _parse_hn_comment(row) or {}
+    if provider == "mastodon":
+        return _parse_mastodon_post(row, source) or {}
+    if provider == "lobsters":
+        title = _text(row.get("title"))
+        desc = _plain(row.get("description_plain") or row.get("description"))
+        if not re.search(r"\b(?:hiring|job|intern(?:ship)?|freelance|contract|seeking|engineer|developer|programmer)\b", f"{title}\n{desc}", re.I):
+            return {}
+        if re.search(r"\bjob\s+search\s+cli\b", title, re.I):
+            return {}
+        url = _text(row.get("url")) or _text(row.get("short_id_url"))
+        author = _text(row.get("submitter_user"))
+        workplace = "remote" if re.search(r"\b(?:remote|distributed|anywhere)\b", f"{title}\n{desc}", re.I) else ""
+        return {
+            "title": title,
+            "company": f"Lobsters ({author})" if author else "Lobsters",
+            "url": url,
+            "description": desc or title,
+            "location": "Remote" if workplace == "remote" else "",
+            "workplace": workplace,
+        }
+    if provider == "internshala":
+        loc = _text(row.get("location"))
+        is_wfh = bool(re.search(r"\b(?:work\s+from\s+home|remote|wfh)\b", loc, re.I))
+        skills = _array(row.get("skills"))
+        about = _text(row.get("about"))
+        pay = _text(row.get("pay"))
+        desc_parts = [about]
+        if skills:
+            desc_parts.append("Skills: " + ", ".join(skills))
+        if pay:
+            desc_parts.append(f"Stipend: {pay}")
+        return {
+            "title": row.get("title"),
+            "company": row.get("company") or "Internshala employer",
+            "url": row.get("url"),
+            "description": "\n".join(filter(None, desc_parts)),
+            "location": "Remote - India" if is_wfh else loc,
+            "workplace": "remote" if is_wfh else "",
+            "eligibility": "india" if is_wfh else "",
+            "employment": "internship",
+            "pay": pay,
+        }
+    if provider == "jobspresso":
+        creator_raw = _text(row.get("creator"))
+        company_part, _, loc_part = creator_raw.partition("<br")
+        company = _plain(company_part)
+        location = _plain("<br" + loc_part).lstrip("⚲ ").strip() if loc_part else ""
+        return {
+            **row,
+            "company": company or "Jobspresso employer",
+            "location": location or "Remote",
+            "workplace": "remote",
+        }
+    if provider == "pythonorg":
+        raw_title = _text(row.get("title"))
+        role, sep, company = raw_title.rpartition(", ")
+        return {
+            **row,
+            "title": role if sep else raw_title,
+            "company": company if sep else "Python.org employer",
+        }
+    if provider == "arbeitnow":
+        types = " ".join(_text(t) for t in _array(row.get("job_types")))
+        remote = row.get("remote") is True
+        return {
+            "title": row.get("title"),
+            "company": row.get("company_name"),
+            "description": row.get("description"),
+            "location": row.get("location"),
+            "url": row.get("url"),
+            "workplace": "remote" if remote else "",
+            "employment": types,
         }
     if provider == "unstop":
         detail = _object(row.get("jobDetail"))
@@ -734,6 +1468,27 @@ def _eligibility(location, workplace, title, description, explicit, country):
     return "uncertain" if remote or explicit == "uncertain" else "restricted"
 
 
+def _classify_category(title, description, provider):
+    if NON_TECH_TITLE.search(title):
+        return ""
+    # Check specialized AI/ML and cybersecurity tracks first so existing role taxonomy stays sharp.
+    specialized = ("cybersecurity", "machine-learning")
+    specialized_evidence = f"{title} {description}" if (
+        GENERIC_INTERN_TITLE.search(title) or provider in SOCIAL_AND_FREELANCE_PROVIDERS
+    ) else title
+    for name in specialized:
+        if re.search(ROLE_PATTERNS[name], specialized_evidence, re.I):
+            return name
+    software_evidence = (
+        f"{title} {description}"
+        if (provider in SOCIAL_AND_FREELANCE_PROVIDERS or provider == "internshala" or GENERIC_INTERN_TITLE.search(title))
+        else title
+    )
+    if re.search(ROLE_PATTERNS["software"], software_evidence, re.I):
+        return "software"
+    return ""
+
+
 def _normalize(row, source, provider):
     if not isinstance(row, dict) or (provider == "ashby" and row.get("isListed") is False):
         return None
@@ -744,29 +1499,37 @@ def _normalize(row, source, provider):
     if provider == "remoteok" and (not _text(row.get("position")) or not _text(row.get("url"))):
         return None
     fields = _provider_fields(row, provider, source)
+    if not fields:
+        return None
     title = _text(fields.get("title"))
     url = _text(fields.get("url") or fields.get("link"))
+    apply_url_field = _text(fields.get("apply_url"))
     company = _text(fields.get("company") or source.get("company") or source.get("board"))
-    if not title or not company or not _http_url(url):
+    if not title or not company or not _http_url(url) or _is_blocked_platform(url):
+        return None
+    if apply_url_field and _is_blocked_platform(apply_url_field):
         return None
     description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
     if _is_low_quality(title, company, description):
         return None
-    role_evidence = title
-    if GENERIC_INTERN_TITLE.search(title):
-        role_evidence = f"{title} {description}"
-    category = next(
-        (name for name, pattern in ROLE_PATTERNS.items() if re.search(pattern, role_evidence, re.I)),
-        "",
-    )
+    category = _classify_category(title, description, provider)
     if not category:
         return None
     employment_text = _text(fields.get("employment"))
+    employment_evidence = (
+        f"{title} {employment_text} {description}"
+        if provider in SOCIAL_AND_FREELANCE_PROVIDERS
+        else f"{title} {employment_text}"
+    )
     employment = next(
         (name for name, pattern in EMPLOYMENT_PATTERNS.items()
-         if re.search(pattern, f"{title} {employment_text}", re.I)),
+         if re.search(pattern, employment_evidence, re.I)),
         "unspecified",
     )
+    if provider in ATS_PROVIDERS and category == "software" and employment not in {
+        "internship", "apprenticeship", "part-time", "contract"
+    } and not source.get("include_software_fulltime"):
+        return None
     locations = [_location(fields.get("location")), *map(_location, _array(fields.get("locations")))]
     location = "; ".join(dict.fromkeys(filter(None, locations)))
     eligibility = _eligibility(
@@ -784,13 +1547,12 @@ def _normalize(row, source, provider):
         "category": category,
         "published_at": _published_at(row, provider),
     }
-    if provider == "remoteok":
-        apply_url = _text(fields.get("apply_url"))
-        if _http_url(apply_url):
-            job["apply_url"] = apply_url
-        salary = _text(fields.get("salary"))
-        if salary:
-            job["salary"] = salary
+    if _http_url(apply_url_field) and not _is_blocked_platform(apply_url_field):
+        job["apply_url"] = apply_url_field
+    for extra in ("salary", "pay", "project_budget"):
+        value = _text(fields.get(extra))
+        if value:
+            job[extra] = value
     if provider == "smartrecruiters":
         experience = _text(fields.get("experience"))
         if experience:
@@ -816,7 +1578,12 @@ def _normalize(row, source, provider):
     if provider == "himalayas":
         expires = row.get("expiryDate")
         apply_url = _text(row.get("applicationLink"))
-        if type(expires) not in (float, int) or expires <= time() or not _http_url(apply_url):
+        if (
+            type(expires) not in (float, int)
+            or expires <= time()
+            or not _http_url(apply_url)
+            or _is_blocked_platform(apply_url)
+        ):
             return None
         job.update(expires_at=expires, apply_url=apply_url)
         updated = row.get("pubDate")
@@ -852,7 +1619,7 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
         provider = source.get("type")
         if provider not in {*ENDPOINTS, *PUBLIC_FEEDS, "json", "rss"}:
             raise ValueError(f"Unsupported source type: {provider!r}")
-        deduplicate = provider == "unstop" or (
+        deduplicate = provider in {"unstop", "internshala"} or (
             provider == "himalayas" and source.get("internship_search") is True
         )
         seen_urls = set()

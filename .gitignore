@@ -2,3 +2,5 @@ __pycache__/
 .venv/
 *.sqlite3*
 .env
+dist/
+*backup*.json

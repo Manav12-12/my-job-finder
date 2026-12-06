@@ -13,7 +13,9 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 from types import SimpleNamespace
 from urllib.parse import urlencode
+from unittest.mock import patch
 
+from internship_finder.paid_work import OPENINGS, SOURCE, import_openings
 from internship_finder.web import CatalogHandler, CatalogServer, PAGE_SIZE, Product, form_destination
 
 
@@ -96,6 +98,74 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return html
 
+    def test_paid_work_shows_actionable_remote_contracts_only(self):
+        common = dict(eligibility="worldwide", employment="contract",
+                      category="software", salary="$50 per hour")
+        with self.product.store() as store:
+            store.refresh("paid-fixture", [
+                dict(common, url=JOB + "paid-api", title="Paid API integration"),
+                dict(common, url=JOB + "paid-qa", title="Paid QA testing",
+                     employment="part-time", eligibility="india"),
+                dict(common, url=JOB + "paid-expired", title="Expired API contract", expires_at=1),
+                dict(common, url=JOB + "paid-us", title="US-only API contract",
+                     eligibility="restricted"),
+                dict(common, url=JOB + "unpaid-api", title="Volunteer API project", salary="Unpaid"),
+            ])
+        html = self.page("/paid-work")
+        self.assertIn('<a href="/paid-work" aria-current="page">Paid Work</a>', html)
+        self.assertIn("Paid API integration", html)
+        self.assertIn("Paid QA testing", html)
+        self.assertIn('href="' + JOB + 'paid-api" target="_blank"', html)
+        self.assertIn("Apply on source", html)
+        self.assertNotIn("Expired API contract", html)
+        self.assertNotIn("US-only API contract", html)
+        self.assertNotIn("Volunteer API project", html)
+        self.assertNotIn("Paid API integration", self.page("/paid-work?q=testing"))
+        status, headers, _ = self.request("/save", {
+            "saved": "1", "url": JOB + "paid-api", "return_to": "/paid-work",
+        })
+        self.assertEqual(status, 303)
+        self.assertIn("Location: /paid-work", headers)
+        self.assertIn("Paid API integration", self.page("/saved"))
+
+    def test_curated_openings_have_apply_links_and_fixed_project_budgets(self):
+        with self.product.store() as store:
+            store.refresh(SOURCE, [{
+                "url": OPENINGS[0]["url"], "title": "Previously imported project",
+            }])
+            store.refresh(f"{SOURCE}: Upwork", [{
+                "url": "https://www.upwork.com/freelance-jobs/apply/old-upwork-gig",
+                "title": "Old Upwork gig",
+                "employment": "contract",
+                "eligibility": "worldwide",
+                "project_budget": "$450",
+            }])
+            store.set_saved(OPENINGS[0]["url"], True)
+            import_openings(store)
+            import_openings(store)
+            sources = {entry["source"]: entry["count"] for entry in store.sources()}
+        self.assertEqual(sources[SOURCE], 0)
+        self.assertEqual(sources[f"{SOURCE}: Upwork"], 0)
+        checked_at = datetime.fromisoformat("2026-12-05T09:00:00+00:00").timestamp()
+        platforms = {opening["platform"] for opening in OPENINGS}
+        self.assertNotIn("Upwork", platforms)
+        with patch("internship_finder.web.time", return_value=checked_at):
+            pages = {
+                platform: self.page("/paid-work?" + urlencode({"source": f"{SOURCE}: {platform}"}))
+                for platform in platforms
+            }
+            all_paid = self.page("/paid-work")
+        for opening in OPENINGS:
+            self.assertIn('href="' + opening["url"] + '" target="_blank"', pages[opening["platform"]])
+            self.assertNotIn("upwork.com", opening["url"].lower())
+        self.assertNotIn("Old Upwork gig", all_paid)
+        self.assertIn("₹1,500–₹12,500 fixed price", pages["Freelancer"])
+        self.assertNotIn("Senior full-stack software engineer", pages["Freelancer"])
+        self.assertIn("Senior full-stack software engineer", self.page("/saved"))
+        after_recheck = datetime.fromisoformat("2026-12-11T00:00:00+00:00").timestamp()
+        with patch("internship_finder.web.time", return_value=after_recheck):
+            self.assertNotIn("Reusable Python data export scripts", self.page("/paid-work"))
+
     def test_legacy_unstop_listing_hidden_from_catalog_but_bookmark_retained(self):
         url = JOB + "unstop-legacy"
         with self.product.store() as store:
@@ -126,11 +196,28 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("/unknown")[0], 404)
 
     def test_cursor_keeps_filters_order_and_page_limit(self):
-        first = self.page("/jobs?q=Python&eligibility=india")
-        # Listings with real published_at sort ahead of first_seen fallbacks.
+        # Default random mode paginates cleanly with a seed and covers every matching listing once.
+        rand_first = self.page("/jobs?q=Python&eligibility=india")
+        self.assertIn('<p class="meta">Random order</p>', rand_first)
+        self.assertIn('class="button shuffle-button"', rand_first)
+        rand_link = unescape(re.search(r'id="load-more" href="([^"]+)"', rand_first)[1])
+        self.assertIn("q=Python&eligibility=india&seed=", rand_link)
+        self.assertIn("&after=", rand_link)
+        rand_second = self.page(rand_link)
+        self.assertEqual(rand_first.count('<article class="listing"'), PAGE_SIZE)
+        self.assertEqual(rand_second.count('<article class="listing"'), 4)
+        self.assertNotIn('id="load-more"', rand_second)
+        rand_urls = re.findall(r'data-url="([^"]+)"', rand_first + rand_second)
+        self.assertEqual(len(rand_urls), len(set(rand_urls)))
+        self.assertEqual(len(rand_urls), PAGE_SIZE + 4)
+        self.assertEqual(self.request("/jobs?seed=bad!seed")[0], 400)
+
+        # Sorting by latest (sort=newest) ranks published_at ahead of first_seen fallbacks.
+        first = self.page("/jobs?q=Python&eligibility=india&sort=newest")
+        self.assertIn('<p class="meta">Latest first</p>', first)
         self.assertNotIn("Publication date unknown · First seen", first)
         link = unescape(re.search(r'id="load-more" href="([^"]+)"', first)[1])
-        self.assertIn("q=Python&eligibility=india&after=", link)
+        self.assertIn("q=Python&eligibility=india&sort=newest&after=", link)
         second = self.page(link)
         self.assertIn("Publication date unknown · First seen", second)
         self.assertIn("Python fallback", second)
@@ -165,12 +252,12 @@ class WorkspaceTests(unittest.TestCase):
 
     def test_dashboard_reports_outage_and_persisted_schedule(self):
         html = self.page("/sources")
-        for value in ("Every 48 hours", "Last refresh", "Next due", "Source outage", "&lt;offline&gt;",
+        for value in ("Every 10 hours", "Last refresh", "Next due", "Source outage", "&lt;offline&gt;",
                       "Awaiting first refresh", "Latest successful yield", "Snapshot freshness",
                       "Missing publication dates", "Listings found on multiple sources"):
             self.assertIn(value, html)
         last, due = re.findall(r'<time datetime="([^"]+)"', html)[:2]
-        self.assertEqual(datetime.fromisoformat(due) - datetime.fromisoformat(last), timedelta(hours=48))
+        self.assertEqual(datetime.fromisoformat(due) - datetime.fromisoformat(last), timedelta(hours=10))
         self.assertNotIn("Built services in Python.", html)
 
     def test_apply_link_opens_in_new_tab(self):
@@ -182,7 +269,7 @@ class WorkspaceTests(unittest.TestCase):
                 dict(url=JOB + "fallback-apply", title="Fallback Apply Role",
                      published_at="2025-06-09T12:00:00Z"),
             ])
-        html = self.page("/jobs")
+        html = self.page("/jobs?sort=newest")
         self.assertIn(
             'href="https://apply.example.org/role/1" target="_blank" rel="noopener noreferrer">Apply on source</a>',
             html,
@@ -339,7 +426,7 @@ class WorkspaceTests(unittest.TestCase):
             ])
 
         # Filter controls & labels
-        all_html = self.page("/")
+        all_html = self.page("/?sort=newest")
         self.assertIn('<option value="alpha:board-a">alpha:board-a</option>', all_html)
         self.assertIn('<option value="zeta:board-z">zeta:board-z</option>', all_html)
         self.assertIn('<option value="non-entry">Not entry level</option>', all_html)
@@ -478,14 +565,22 @@ class WorkspaceTests(unittest.TestCase):
         # Mismatched cursor shape for sort=pay-desc returns 400
         self.assertEqual(self.request('/jobs?sort=pay-desc&after=["2025-05-01","x"]')[0], 400)
 
-        # form_destination preserves new filters and non-default sort, omits default sort=newest
+        # form_destination preserves new filters, non-default sort, and seed; omits default sort=random
         self.assertEqual(
             form_destination("/jobs?source=alpha%3Aboard&experience=non-entry&pay=paid&sort=pay-desc"),
             "/jobs?source=alpha%3Aboard&experience=non-entry&pay=paid&sort=pay-desc",
         )
         self.assertEqual(
-            form_destination("/jobs?q=Python&sort=newest"),
+            form_destination("/jobs?q=Python&sort=random"),
             "/jobs?q=Python",
+        )
+        self.assertEqual(
+            form_destination("/jobs?q=Python&sort=newest"),
+            "/jobs?q=Python&sort=newest",
+        )
+        self.assertEqual(
+            form_destination("/jobs?q=Python&seed=abc123def456"),
+            "/jobs?q=Python&seed=abc123def456",
         )
         self.assertEqual(
             form_destination("/remote?experience=phd&sort=experience"),
@@ -537,12 +632,12 @@ class WorkspaceTests(unittest.TestCase):
             ])
             store.refresh("remote-feed", remote_jobs)
 
-        html = self.page("/remote")
-        # Navigation order: Jobs, Internships, Remote, Saved, Sources
+        html = self.page("/remote?sort=newest")
+        # Navigation order: Jobs, Internships, Remote, Paid Work, Saved, Sources
         nav_labels = re.findall(r'<nav aria-label="Workspace">(.*?)</nav>', html)[0]
         self.assertEqual(
             re.findall(r">([^<]+)</a>", nav_labels),
-            ["Jobs", "Internships", "Remote", "Saved", "Sources"],
+            ["Jobs", "Internships", "Remote", "Paid Work", "Saved", "Sources"],
         )
         self.assertIn('href="/remote" aria-current="page"', html)
         self.assertIn("Remote AI Intern", html)
@@ -550,6 +645,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("Onsite Security Engineer", html)
         self.assertIn('action="/remote"', html)
         self.assertIn("Built services in Python.", html)
+
+        # Default /remote uses random order and still excludes hybrid and onsite roles
+        random_remote = self.page("/remote")
+        self.assertIn('<p class="meta">Random order</p>', random_remote)
+        self.assertNotIn("Bengaluru Hybrid ML Engineer", random_remote)
+        self.assertNotIn("Onsite Security Engineer", random_remote)
 
         # Pagination keeps /remote route and filters
         p1 = self.page("/remote?q=Remote+ML&sort=pay-desc")
@@ -593,13 +694,78 @@ class WorkspaceTests(unittest.TestCase):
                 ),
             ])
 
-        all_html = self.page("/remote")
+        all_html = self.page("/remote?sort=newest")
         self.assertIn('<option value="phd">PhD / Doctoral</option>', all_html)
         self.assertIn('<span class="experience phd">PhD / Doctoral</span>', all_html)
 
         phd_only = self.page("/remote?experience=phd")
         self.assertIn("Research Scientist (PhD)", phd_only)
         self.assertNotIn("Junior ML Engineer", phd_only)
+
+    def test_refined_search_aliases_or_phrases_exclusions_and_random_freshness(self):
+        with self.product.store() as store:
+            store.refresh("reddit:forhire", [
+                dict(
+                    url=JOB + "react-gig",
+                    title="Build a Next.js SaaS dashboard",
+                    company="Reddit r/forhire",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="software",
+                    description="Looking for a JavaScript contractor to ship an MVP.",
+                    project_budget="$800",
+                    published_at="2026-12-05T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "rust-sys",
+                    title="Senior Rust Systems Engineer",
+                    company="SystemsCo",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="software",
+                    description="Write low-latency backend services.",
+                    pay="$90/hr",
+                    published_at="2026-12-05T11:00:00Z",
+                ),
+                dict(
+                    url=JOB + "django-api",
+                    title="FastAPI Backend Automation",
+                    company="AutoCo",
+                    employment="contract",
+                    eligibility="uncertain",
+                    category="software",
+                    description="Build Python automation scripts and REST APIs.",
+                    project_budget="$400",
+                    published_at="2026-12-05T12:00:00Z",
+                ),
+            ])
+
+        # Alias expansion: "js" matches JavaScript / Next.js; "py" matches Python / FastAPI
+        js_page = self.page("/?" + urlencode({"q": "js"}))
+        self.assertIn("Build a Next.js SaaS dashboard", js_page)
+        self.assertNotIn("Senior Rust Systems Engineer", js_page)
+
+        # OR query + negative exclusion
+        or_page = self.page("/?" + urlencode({"q": "rust OR fastapi -senior"}))
+        self.assertIn("FastAPI Backend Automation", or_page)
+        self.assertNotIn("Senior Rust Systems Engineer", or_page)
+
+        # Quoted phrase search + searching by source name
+        src_page = self.page("/?" + urlencode({"q": '"reddit:forhire"'}))
+        self.assertIn("Build a Next.js SaaS dashboard", src_page)
+        self.assertIn("FastAPI Backend Automation", src_page)
+
+        # Uncertain-eligibility remote paid freelance work now appears in /paid-work too
+        paid_page = self.page("/paid-work")
+        self.assertIn("FastAPI Backend Automation", paid_page)
+        self.assertIn("Build a Next.js SaaS dashboard", paid_page)
+
+        # Separate unseeded loads produce different random seeds
+        seeds = {
+            re.search(r'data-seed="([^"]+)"', self.page("/jobs"))[1]
+            for _ in range(5)
+        }
+        self.assertGreater(len(seeds), 1)
 
     def test_saved_and_applied_ssr_visual_cues(self):
         url = JOB + "14"
@@ -699,7 +865,7 @@ class ChromiumWorkspaceTests(unittest.TestCase):
                     card.get_by_text("Show less", exact=True).click()
                     expect(card.get_by_text("Full description ending.", exact=False)).to_be_hidden()
                 self.assertTrue(page.evaluate("document.documentElement.scrollWidth <= innerWidth"))
-            expect(page.get_by_text("Every 48 hours")).to_be_visible()
+            expect(page.get_by_text("Every 10 hours")).to_be_visible()
             expect(page.get_by_text("Source outage")).to_be_visible()
 
     def test_in_place_updates_without_full_reload_and_mobile_fit(self):
@@ -746,7 +912,7 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             self.assertTrue(page.evaluate("window.__noReload === true"))
 
             page.get_by_role("link", name="Reset").click()
-            expect(page.locator("#listings-section .toolbar .meta")).to_have_text("Newest first")
+            expect(page.locator("#listings-section .toolbar .meta")).to_have_text("Random order")
             self.assertTrue(page.evaluate("window.__noReload === true"))
 
             # Resume update refreshes fit details in-place without reload

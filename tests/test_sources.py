@@ -699,6 +699,213 @@ class SourcesTest(unittest.TestCase):
         }
         self.assertEqual(len(expected_additions), 24)
         self.assertTrue(expected_additions.issubset(set(names)))
+        self.assertIn("software", config["filters"]["categories"])
+        expected_new_sources = {
+            "freelancer:Freelancer",
+            "reddit:forhire",
+            "reddit:hiring",
+            "reddit:jobbit",
+            "reddit:remotejs",
+            "reddit:webdevjobs",
+            "reddit:RemoteJobs",
+            "reddit:internships",
+            "hackernews:hiring",
+            "hackernews:freelancer",
+            "mastodon:hachyderm.io:hiring",
+            "mastodon:mastodon.social:hiring",
+            "mastodon:mastodon.social:remotejobs",
+            "mastodon:mastodon.social:freelance",
+            "lobsters:Lobsters",
+            "internshala:Internshala",
+            "jobspresso:Jobspresso",
+            "pythonorg:Python.org",
+            "arbeitnow:Arbeitnow",
+            "weworkremotely:programming",
+            "simplify_newgrad:SimplifyJobs New Grad",
+        }
+        self.assertTrue(expected_new_sources.issubset(set(names)))
+
+    def test_freelancer_adapter_parses_software_projects_and_budgets(self):
+        payload = {"status": "success", "result": {"projects": [
+            {
+                "id": 101,
+                "title": "Build a FastAPI and React SaaS portal",
+                "status": "active",
+                "type": "fixed",
+                "seo_url": "python/build-fastapi-react-saas",
+                "description": "Need an experienced developer for a remote MVP.",
+                "budget": {"minimum": 500, "maximum": 1200},
+                "currency": {"code": "USD", "sign": "$"},
+                "time_submitted": 1_796_557_200,
+                "jobs": [{"name": "Python"}, {"name": "React"}],
+            },
+            {
+                "id": 102,
+                "title": "WordPress performance audit",
+                "status": "active",
+                "type": "hourly",
+                "seo_url": "wordpress/performance-audit",
+                "description": "Optimize checkout speed.",
+                "budget": {"minimum": 25, "maximum": 45},
+                "currency": {"code": "USD", "sign": "$"},
+                "time_submitted": 1_796_557_300,
+                "jobs": [{"name": "WordPress"}],
+            },
+            {
+                "id": 103,
+                "title": "Logo illustration for bakery",
+                "status": "active",
+                "type": "fixed",
+                "seo_url": "design/logo-bakery",
+                "description": "Draw a cartoon logo.",
+                "budget": {"minimum": 50, "maximum": 100},
+                "currency": {"code": "USD", "sign": "$"},
+                "time_submitted": 1_796_557_400,
+                "jobs": [{"name": "Graphic Design"}],
+            },
+        ]}}
+        jobs, calls = self.fetch_rows("freelancer", [payload])
+        self.assertIn("freelancer.com/api/projects/0.1/projects/active/", calls[0].args[0].full_url)
+        self.assertEqual(len(jobs), 2)
+        self.assertEqual(jobs[0]["category"], "software")
+        self.assertEqual(jobs[0]["employment"], "contract")
+        self.assertEqual(jobs[0]["eligibility"], "worldwide")
+        self.assertEqual(jobs[0]["project_budget"], "$500-$1,200")
+        self.assertEqual(pay_info(jobs[0])["status"], "paid")
+        self.assertEqual(jobs[1]["pay"], "$25-$45/hr")
+        self.assertEqual(pay_info(jobs[1])["status"], "paid")
+
+    def test_reddit_adapter_keeps_software_hiring_and_excludes_for_hire_and_upwork(self):
+        payload = {"data": [
+            {
+                "subreddit": "forhire",
+                "title": "[Hiring] Full-stack Python / React developer for automation tool - Budget: $600",
+                "permalink": "/r/forhire/comments/abc1/hiring_python_react/",
+                "selftext": "Remote worldwide project. Need FastAPI + React dashboard.",
+                "link_flair_text": "Hiring",
+                "author": "founder_dev",
+                "created_utc": 1_796_550_000,
+                "url": "https://www.reddit.com/r/forhire/comments/abc1/hiring_python_react/",
+            },
+            {
+                "subreddit": "forhire",
+                "title": "[For Hire] Senior React & Node.js Developer $30/hr",
+                "permalink": "/r/forhire/comments/abc2/for_hire_react/",
+                "selftext": "Available for freelance work.",
+                "link_flair_text": "For Hire",
+                "author": "seeker_dev",
+                "created_utc": 1_796_550_100,
+            },
+            {
+                "subreddit": "forhire",
+                "title": "[Hiring] Need Python scraper - apply on Upwork",
+                "permalink": "/r/forhire/comments/abc3/upwork_post/",
+                "selftext": "Apply at https://www.upwork.com/jobs/12345",
+                "link_flair_text": "Hiring",
+                "author": "upwork_poster",
+                "created_utc": 1_796_550_200,
+                "url": "https://www.upwork.com/jobs/12345",
+            },
+            {
+                "subreddit": "forhire",
+                "title": "[Hiring] Video Editor for TikTok reels $50",
+                "permalink": "/r/forhire/comments/abc4/video_editor/",
+                "selftext": "Edit short form reels.",
+                "link_flair_text": "Hiring",
+                "author": "creator",
+                "created_utc": 1_796_550_300,
+            },
+        ]}
+        jobs, calls = self.fetch_rows("reddit", [payload], subreddit="forhire", company="Reddit r/forhire")
+        self.assertIn("subreddit=forhire", calls[0].args[0].full_url)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(jobs[0]["category"], "software")
+        self.assertEqual(jobs[0]["employment"], "contract")
+        self.assertEqual(jobs[0]["eligibility"], "worldwide")
+        self.assertEqual(jobs[0]["project_budget"], "$600")
+        self.assertEqual(jobs[0]["url"], "https://www.reddit.com/r/forhire/comments/abc1/hiring_python_react/")
+
+    def test_hackernews_mastodon_lobsters_internshala_and_upwork_block(self):
+        # Hacker News Who is Hiring
+        hn_stories = {"hits": [{"objectID": "50716606", "title": "Ask HN: Who is hiring? (December 2026)"}]}
+        hn_comments = {"hits": [
+            {
+                "objectID": "50779278",
+                "parent_id": 50716606,
+                "author": "startup_cto",
+                "created_at": "2026-12-05T23:48:37Z",
+                "comment_text": "<p>Acme AI | Freelance Full-Stack Engineer (React, Python) | Remote (Worldwide) | Contract | $75/hr</p><p>Build web apps. Apply at https://acme.example.org/apply</p>",
+            },
+            {
+                "objectID": "50779279",
+                "parent_id": 50779278,
+                "author": "reply_user",
+                "created_at": "2026-12-06T00:00:00Z",
+                "comment_text": "<p>Reply comment should be skipped</p>",
+            },
+        ], "nbPages": 1}
+        hn_jobs, _ = self.fetch_rows("hackernews", [hn_stories, hn_comments], mode="hiring")
+        self.assertEqual(len(hn_jobs), 1)
+        self.assertEqual(hn_jobs[0]["company"], "Acme AI")
+        self.assertEqual(hn_jobs[0]["employment"], "contract")
+        self.assertEqual(hn_jobs[0]["eligibility"], "worldwide")
+        self.assertEqual(hn_jobs[0]["apply_url"], "https://acme.example.org/apply")
+
+        # Mastodon tag timeline
+        masto_rows = [
+            {
+                "url": "https://hachyderm.io/@acme/12345",
+                "created_at": "2026-12-06T10:00:00Z",
+                "in_reply_to_id": None,
+                "reblog": None,
+                "account": {"display_name": "Acme Eng", "acct": "acme"},
+                "content": '<p>We are hiring a freelance Rust &amp; Python backend engineer! Remote worldwide, $80/hr. Apply: <a href="https://acme.example.org/rust">apply</a> #hiring</p>',
+            },
+            {
+                "url": "https://hachyderm.io/@seeker/12346",
+                "created_at": "2026-12-06T10:05:00Z",
+                "in_reply_to_id": None,
+                "reblog": None,
+                "account": {"display_name": "Seeker", "acct": "seeker"},
+                "content": "<p>Open to work! Looking for a React developer role. #opentowork #hiring</p>",
+            },
+        ]
+        masto_jobs, _ = self.fetch_rows("mastodon", [masto_rows], instance="hachyderm.io", tag="hiring")
+        self.assertEqual(len(masto_jobs), 1)
+        self.assertEqual(masto_jobs[0]["category"], "software")
+        self.assertEqual(masto_jobs[0]["employment"], "contract")
+        self.assertEqual(masto_jobs[0]["apply_url"], "https://acme.example.org/rust")
+
+        # Internshala HTML parser
+        internshala_html = """
+        <div class="container-fluid individual_internship" data-href="/internship/detail/wfh-web-dev-at-acme123">
+          <h2 class="job-internship-name">
+            <a class="job-title-href" href="/internship/detail/wfh-web-dev-at-acme123">Full Stack Development</a>
+          </h2>
+          <p class="company-name">Acme India</p>
+          <div class="row-1-item locations"><span><a>Work from home</a></span></div>
+          <div class="row-1-item"><span class="stipend">₹ 15,000 /month</span></div>
+          <div class="about_job"><div class="text">Build React and FastAPI apps.</div></div>
+          <div class="job_skills"><div class="job_skill">React</div><div class="job_skill">Python</div></div>
+        </div>
+        """
+        ishala_jobs, _ = self.fetch_rows(
+            "internshala", [internshala_html], categories=["work-from-home-web-development-internships"]
+        )
+        self.assertEqual(len(ishala_jobs), 1)
+        self.assertEqual(ishala_jobs[0]["company"], "Acme India")
+        self.assertEqual(ishala_jobs[0]["employment"], "internship")
+        self.assertEqual(ishala_jobs[0]["eligibility"], "india")
+        self.assertEqual(ishala_jobs[0]["category"], "software")
+        self.assertEqual(pay_info(ishala_jobs[0])["label"], "₹15,000/mo")
+
+        # Upwork URLs are blocked across any feed
+        upwork_rows = [
+            {"title": "Python Freelance Developer", "company": "Client", "url": "https://www.upwork.com/jobs/1", "location": "Worldwide"},
+            {"title": "Python Freelance Developer", "company": "Client", "url": "https://example.org/jobs/direct", "location": "Worldwide"},
+        ]
+        direct_only, _ = self.fetch_rows("json", [upwork_rows], url=URL, authorized=True)
+        self.assertEqual([j["url"] for j in direct_only], ["https://example.org/jobs/direct"])
 
 
 if __name__ == "__main__":

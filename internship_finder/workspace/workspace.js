@@ -40,12 +40,14 @@ async function fetchPage(url) {
   return parseHtml(await response.text());
 }
 
+const DEFAULT_SORT = "random";
+
 function buildFilterUrl(form) {
   const action = form.getAttribute("action") || window.location.pathname;
   const params = new URLSearchParams();
   for (const [key, value] of new FormData(form).entries()) {
     if (!value) continue;
-    if (key === "sort" && value === "newest") continue;
+    if (key === "sort" && value === DEFAULT_SORT) continue;
     params.set(key, value);
   }
   const query = params.toString();
@@ -144,10 +146,10 @@ function syncFilterControls(form, params) {
   if (searchInput) searchInput.value = params.get("q") || "";
   for (const select of form.querySelectorAll("select[name]")) {
     const name = select.name;
-    const value = name === "sort" ? (params.get("sort") || "newest") : (params.get(name) || "");
+    const value = name === "sort" ? (params.get("sort") || DEFAULT_SORT) : (params.get(name) || "");
     select.value = value;
     if (select.value !== value) {
-      select.value = name === "sort" ? "newest" : "";
+      select.value = name === "sort" ? DEFAULT_SORT : "";
     }
   }
 }
@@ -386,7 +388,12 @@ async function handleResumeSubmit(form, submitter) {
       remaining.set(card.dataset.url, card);
     }
 
-    let nextUrl = window.location.pathname + window.location.search;
+    const currentUrl = new URL(window.location.href);
+    const activeSeed = document.querySelector("#listings-section")?.dataset.seed || "";
+    if (activeSeed && !currentUrl.searchParams.has("seed")) {
+      currentUrl.searchParams.set("seed", activeSeed);
+    }
+    let nextUrl = currentUrl.pathname + currentUrl.search;
     let pagesFetched = 0;
     while (remaining.size > 0 && nextUrl && pagesFetched < 10) {
       const doc = await fetchPage(nextUrl);
@@ -495,6 +502,13 @@ document.addEventListener("click", (event) => {
   if (loadMore) {
     event.preventDefault();
     handleLoadMore(loadMore);
+    return;
+  }
+
+  const shuffleLink = event.target.closest(".shuffle-button");
+  if (shuffleLink) {
+    event.preventDefault();
+    loadListingsView(shuffleLink.getAttribute("href"), { pushState: true });
     return;
   }
 

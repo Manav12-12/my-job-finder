@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 
+from .static_export import export_backup, export_static
 from .web import Product, refresh_safely, serve
 
 
@@ -20,7 +21,14 @@ def main(argv=None):
     server = commands.add_parser("serve", help="start the local workspace on loopback")
     server.add_argument("--port", type=int, default=8765)
     refresh = commands.add_parser("refresh", help="refresh sources once and exit")
-    refresh.add_argument("--due", action="store_true", help="skip if refreshed within the last 48 hours")
+    refresh.add_argument("--due", action="store_true", help="skip if refreshed within the last 10 hours")
+    static = commands.add_parser("export-static", help="build a static site bundle for GitHub Pages / Cloudflare Pages")
+    static.add_argument("--output", type=Path, default=Path("dist"), help="output directory for static assets")
+    static.add_argument("--refresh", action="store_true", help="refresh sources before exporting")
+    static.add_argument("--repo", default="", help="GitHub repository slug (owner/name) for Actions link")
+    backup = commands.add_parser("export-backup", help="export local resume, saved, and applied state as JSON")
+    backup.add_argument("--output", type=Path, default=Path("internship-finder-backup.json"),
+                        help="destination JSON backup file")
     args = parser.parse_args(argv)
     port = getattr(args, "port", 8765)
     if not 0 <= port <= 65535:
@@ -39,10 +47,29 @@ def main(argv=None):
                 "failed": "Refresh failed. See the error above.",
             }[outcome])
             return 0 if outcome in {"complete", "current"} or (args.due and outcome == "busy") else 1
+        if args.command == "export-static":
+            summary = export_static(
+                product,
+                args.output.expanduser(),
+                refresh=args.refresh,
+                repo=args.repo,
+            )
+            print(
+                f"Exported static site to {summary['output']} "
+                f"({summary['listings']} listings, {summary['sources']} sources)."
+            )
+            return 0
+        if args.command == "export-backup":
+            summary = export_backup(product, args.output.expanduser())
+            print(
+                f"Exported private backup to {summary['output']} "
+                f"({summary['saved']} saved, {summary['applied']} applied)."
+            )
+            return 0
         serve(product, port)
     except KeyboardInterrupt:
         return 130
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     return 0
 

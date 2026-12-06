@@ -1,7 +1,9 @@
-"""Experience-level classification, pay extraction, and deterministic catalog sorting."""
+"""Experience-level classification, pay extraction, and catalog sorting."""
 
+import hashlib
 import json
 import re
+from collections import defaultdict
 from datetime import datetime, timezone
 
 
@@ -20,8 +22,11 @@ PAY_FILTER_OPTIONS = (
     "unspecified",
 )
 
+DEFAULT_SORT = "random"
+
 SORT_OPTIONS = {
-    "newest": "Newest first",
+    "random": "Random order",
+    "newest": "Latest first",
     "oldest": "Oldest first",
     "source": "Source (A-Z)",
     "source-desc": "Source (Z-A)",
@@ -29,6 +34,8 @@ SORT_OPTIONS = {
     "experience": "Experience (entry level first)",
     "experience-desc": "Experience (senior first)",
 }
+
+_RANDOM_KEY_RE = re.compile(r"^\d{6}:[0-9a-f]{16}$")
 
 _EXPLICIT_EXPERIENCE = {"entry-level", "mid-level", "senior", "phd"}
 _INTERNSHIP_TYPES = {"internship", "apprenticeship"}
@@ -692,6 +699,10 @@ def pay_info(job):
     if not isinstance(job, dict):
         return {"status": "unspecified", "amount": None, "label": ""}
 
+    project_budget = _text(job.get("project_budget"))
+    if project_budget:
+        return {"status": "paid", "amount": None, "label": f"{project_budget} fixed price"}
+
     dedicated = " ".join(
         _text(job.get(field))
         for field in ("pay", "salary", "stipend", "compensation")
@@ -833,10 +844,50 @@ def _is_descending(sort_mode):
     return sort_mode in ("newest", "source-desc")
 
 
-def sort_entries(jobs, sort_mode, publication_fn):
+def _primary_source(job):
+    sources = job.get("sources")
+    if isinstance(sources, (list, tuple)):
+        values = sorted(str(item).strip().casefold() for item in sources if item)
+        if values:
+            return values[0]
+    elif isinstance(sources, str) and sources.strip():
+        return sources.strip().casefold()
+    source = job.get("source")
+    if isinstance(source, str) and source.strip():
+        return source.strip().casefold()
+    company = job.get("company")
+    if isinstance(company, str) and company.strip():
+        return company.strip().casefold()
+    return ""
+
+
+def _random_hash(seed, value):
+    return hashlib.sha256(f"{seed}:{value}".encode("utf-8")).hexdigest()[:16]
+
+
+def _random_entries(jobs, seed):
+    """Order listings in a source-diversified, seeded pseudo-random sequence."""
+    buckets = defaultdict(list)
+    for job in jobs:
+        url = str(job.get("url", ""))
+        buckets[_primary_source(job)].append((_random_hash(seed, url), url, job))
+
+    entries = []
+    for bucket_items in buckets.values():
+        bucket_items.sort(key=lambda item: (item[0], item[1]))
+        for round_idx, (_, url, job) in enumerate(bucket_items):
+            token = f"{round_idx:06d}:{_random_hash(seed, f'r:{round_idx}:{url}')}"
+            entries.append(((token, url), job))
+    entries.sort(key=lambda row: row[0])
+    return entries
+
+
+def sort_entries(jobs, sort_mode, publication_fn, *, seed=""):
     """Return sorted (key, job) entries for the requested catalog sort mode."""
     if sort_mode not in SORT_OPTIONS:
         raise ValueError(f"Invalid sort mode: {sort_mode}")
+    if sort_mode == "random":
+        return _random_entries(jobs, seed)
     entries = [(_entry_key(job, sort_mode, publication_fn), job) for job in jobs]
     entries.sort(key=lambda row: row[0], reverse=_is_descending(sort_mode))
     return entries
@@ -875,7 +926,15 @@ def _is_valid_asc_freshness(tier_asc, neg_micros):
 def _validate_cursor(cursor, sort_mode):
     if not isinstance(cursor, list):
         raise ValueError("Invalid listing cursor")
-    if sort_mode == "newest":
+    if sort_mode == "random":
+        if (
+            len(cursor) != 2
+            or not isinstance(cursor[0], str)
+            or not _RANDOM_KEY_RE.fullmatch(cursor[0])
+            or not isinstance(cursor[1], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode == "newest":
         if (
             len(cursor) != 3
             or not _is_valid_desc_freshness(cursor[0], cursor[1])

@@ -571,7 +571,8 @@ class SortingAndCursorTests(unittest.TestCase):
         self.assertEqual(
             SORT_OPTIONS,
             {
-                "newest": "Newest first",
+                "random": "Random order",
+                "newest": "Latest first",
                 "oldest": "Oldest first",
                 "source": "Source (A-Z)",
                 "source-desc": "Source (Z-A)",
@@ -580,6 +581,31 @@ class SortingAndCursorTests(unittest.TestCase):
                 "experience-desc": "Experience (senior first)",
             },
         )
+
+    def test_random_sort_is_seeded_varied_and_source_balanced(self):
+        heavy_source = [
+            {"url": f"https://example.org/h/{i}", "title": f"Heavy {i}", "sources": ["himalayas:Himalayas"]}
+            for i in range(10)
+        ]
+        varied_sources = [
+            {"url": f"https://example.org/v/{i}", "title": f"Varied {i}", "sources": [f"reddit:sub{i}"]}
+            for i in range(5)
+        ]
+        pool = heavy_source + varied_sources
+        order_a = [job["url"] for _, job in sort_entries(pool, "random", publication, seed="seed-alpha")]
+        order_a_again = [
+            job["url"] for _, job in sort_entries(list(reversed(pool)), "random", publication, seed="seed-alpha")
+        ]
+        order_b = [job["url"] for _, job in sort_entries(pool, "random", publication, seed="seed-beta")]
+        self.assertEqual(order_a, order_a_again)
+        self.assertNotEqual(order_a, order_b)
+        self.assertEqual(set(order_a), {job["url"] for job in pool})
+        # First 6 items cover all 6 distinct sources before any source repeats.
+        first_six_sources = [
+            next(job["sources"][0] for job in pool if job["url"] == url)
+            for url in order_a[:6]
+        ]
+        self.assertEqual(len(set(first_six_sources)), 6)
 
     def test_newest_ranks_published_before_fallbacks_and_undated_with_microsecond_precision(self):
         jobs = [
@@ -823,6 +849,14 @@ class SortingAndCursorTests(unittest.TestCase):
             apply_cursor(entries, "invalid-mode", "")
 
         malformed_by_mode = {
+            "random": [
+                "not-json",
+                '["only-one"]',
+                '["not-a-token", "url"]',
+                '["000000:ZZZZ", "url"]',
+                '[0, "000000:0123456789abcdef", "url"]',
+                '["000000:0123456789abcdef", null]',
+            ],
             "newest": [
                 "not-json",
                 "{}",
@@ -915,7 +949,13 @@ class SortingAndCursorTests(unittest.TestCase):
         _, pay_cursor_fn = apply_cursor(pay_entries, "pay-desc", "")
         pay_cursor = pay_cursor_fn(pay_entries[0])
 
+        random_entries = sort_entries(self.jobs, "random", publication, seed="seed-1")
+        _, random_cursor_fn = apply_cursor(random_entries, "random", "")
+        random_cursor = random_cursor_fn(random_entries[0])
+
         for target_mode, foreign_cursor in (
+            ("random", newest_cursor),
+            ("newest", random_cursor),
             ("oldest", newest_cursor),
             ("experience", newest_cursor),
             ("source", newest_cursor),
