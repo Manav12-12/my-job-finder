@@ -8,8 +8,12 @@ from internship_finder.classify import (
     PAY_FILTER_OPTIONS,
     SORT_OPTIONS,
     apply_cursor,
+    compact_location,
     experience_level,
+    is_non_listing_post,
+    is_non_listing_text,
     is_remote_listing,
+    is_specialized_category,
     matches_experience,
     matches_pay,
     pay_info,
@@ -968,6 +972,99 @@ class SortingAndCursorTests(unittest.TestCase):
             with self.subTest(target_mode=target_mode, foreign_cursor=foreign_cursor):
                 with self.assertRaises(ValueError):
                     apply_cursor(target_entries, target_mode, foreign_cursor)
+
+
+        self.assertEqual(compact_location("Remote - India; Bengaluru"), "Remote - India; Bengaluru")
+        huge_countries = "; ".join(
+            [f"Remote in Country{i}" for i in range(40)] + ["Remote in India"]
+        )
+        self.assertEqual(compact_location(huge_countries, eligibility="india"), "Worldwide remote (incl. India)")
+        huge_no_india = "; ".join(f"Remote in Country{i}" for i in range(25))
+        self.assertEqual(compact_location(huge_no_india, eligibility="worldwide"), "Worldwide remote")
+        mid_list = "London; Berlin; Tokyo; Bengaluru; Remote - India; Paris"
+        self.assertEqual(compact_location(mid_list), "Bengaluru; Remote - India; London (+3 more)")
+
+
+class ListingFilterAndCategoryTests(unittest.TestCase):
+    def test_specialized_category_helper(self):
+        self.assertTrue(is_specialized_category({"category": "machine-learning"}))
+        self.assertTrue(is_specialized_category({"category": "cybersecurity"}))
+        self.assertFalse(is_specialized_category({"category": "software"}))
+        self.assertFalse(is_specialized_category({"category": ""}))
+        self.assertFalse(is_specialized_category({}))
+
+    def test_non_listing_text_rejects_seekers_portfolios_and_meta_threads(self):
+        rejected = [
+            ("[hiring]", "Is Anyone hiring junior front end developers... Im teaching my self html,css & js", "Hiring"),
+            (
+                "[Hiring] Web Developer — Webflow, WordPress & JavaScript | $15/hr",
+                "Have a design ready to build? I turn Figma designs into responsive websites.\nPortfolio: https://matthewcalabia.com/\nDM me your project details.",
+                "Hiring",
+            ),
+            (
+                "[Hiring]: Looking for freelance software development work — Full-Stack",
+                "Hey everyone, I'm a Senior Software Engineer currently open to taking on freelance software development work.",
+                "Hiring",
+            ),
+            (
+                "Seeking full time Artificial Intelligence Engineer or Forward Deployed Engineer roles as a New Grad",
+                "Hi all, I am an AI engineer intern. I am seeking full-time AI engineer roles. I am attaching my resume and GitHub.",
+                "",
+            ),
+            (
+                "4th year CSE student looking for a remote internship",
+                "Looking for a remote software/full-stack/backend internship.\nPortfolio: https://suyashx.dev\nOpen to internships.",
+                "",
+            ),
+            (
+                "\u200bBackend and Automation Engineer | Python, Node.js",
+                "Hey Reddit, I’m opening up slots for freelance backend and automation development.",
+                "",
+            ),
+            (
+                "Offering free coding / webdevelopment help to people who need it",
+                "I'm a developer offering free help.",
+                "",
+            ),
+            (
+                "Looking for a Junior/Beginner Frontend Dev to learn and build full-stack projects together! [Hiring]",
+                "I'm a self taught Backend developer looking for someone to team up and build cool projects together!",
+                "Hiring",
+            ),
+            ("Who's hiring? Q4 2026", "Quarterly hiring discussion thread.", ""),
+            ("[For Hire] ML Engineer", "Available for remote work.", "For Hire"),
+        ]
+        for title, desc, flair in rejected:
+            with self.subTest(title=title):
+                self.assertTrue(is_non_listing_text(title, desc, flair))
+
+    def test_non_listing_text_allows_real_employer_listings(self):
+        allowed = [
+            (
+                "[Hiring] Looking for Shopify developer",
+                "A Denver team has a $2,500 project. Send your portfolio, pricing and availability.",
+                "Hiring",
+            ),
+            (
+                "[Hiring] Full-stack Python / React developer - Budget: $600",
+                "Remote worldwide project. Need FastAPI + React dashboard.",
+                "Hiring",
+            ),
+            (
+                "Web Development Internship",
+                "Join our engineering team to learn and build production web apps with React.",
+                "",
+            ),
+            (
+                "AI Security Engineer",
+                "We are looking for a security engineer to protect our LLM infrastructure.",
+                "",
+            ),
+        ]
+        for title, desc, flair in allowed:
+            with self.subTest(title=title):
+                self.assertFalse(is_non_listing_text(title, desc, flair))
+                self.assertFalse(is_non_listing_post({"title": title, "description": desc}))
 
 
 if __name__ == "__main__":

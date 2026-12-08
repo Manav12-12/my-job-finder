@@ -22,6 +22,12 @@ PAY_FILTER_OPTIONS = (
     "unspecified",
 )
 
+SPECIALIZED_CATEGORIES = (
+    "machine-learning",
+    "cybersecurity",
+)
+_SPECIALIZED_CATEGORY_SET = frozenset(SPECIALIZED_CATEGORIES)
+
 DEFAULT_SORT = "random"
 
 SORT_OPTIONS = {
@@ -36,6 +42,160 @@ SORT_OPTIONS = {
 }
 
 _RANDOM_KEY_RE = re.compile(r"^\d{6}:[0-9a-f]{16}$")
+_LOC_INDIA_RE = re.compile(
+    r"\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|gurugram|gurgaon|chennai|noida|kolkata)\b",
+    re.I,
+)
+_LOC_REMOTE_RE = re.compile(r"\b(?:remote|world[\s-]?wide|anywhere|global|distributed|wfh)\b", re.I)
+
+
+def compact_location(location, *, eligibility="", max_items=3):
+    """Collapse huge multi-country location walls of text into a concise display label."""
+    text = location.strip() if isinstance(location, str) else ""
+    if not text:
+        return ""
+    raw_parts = [part.strip() for part in text.split(";") if part.strip()]
+    if len(raw_parts) == 1 and len(text) > 140 and text.count(",") >= 6:
+        raw_parts = [part.strip() for part in text.split(",") if part.strip()]
+
+    parts = []
+    seen = set()
+    for part in raw_parts:
+        key = part.casefold()
+        if key not in seen:
+            seen.add(key)
+            parts.append(part)
+
+    joined = "; ".join(parts)
+    if len(parts) <= max_items and len(joined) <= 120:
+        return joined
+
+    has_india = any(_LOC_INDIA_RE.search(part) for part in parts)
+    has_remote = eligibility == "worldwide" or any(_LOC_REMOTE_RE.search(part) for part in parts)
+    if len(parts) >= 12:
+        if has_remote:
+            return "Worldwide remote (incl. India)" if has_india else "Worldwide remote"
+        if has_india:
+            return f"India (+{len(parts) - 1} other regions)"
+        return f"{parts[0][:45]} (+{len(parts) - 1} more)"
+
+    def _priority(part):
+        if _LOC_INDIA_RE.search(part):
+            return 0
+        if _LOC_REMOTE_RE.search(part):
+            return 1
+        return 2
+
+    ordered = sorted(parts, key=_priority)
+    shown = [item if len(item) <= 50 else item[:47].rstrip() + "..." for item in ordered[:max_items]]
+    extra = len(parts) - len(shown)
+    summary = "; ".join(shown)
+    return f"{summary} (+{extra} more)" if extra > 0 else summary
+
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b\u200c\u200d\ufeff]+")
+_SEEKER_ROLE_ADJ = (
+    r"(?:full[\s-]*time|part[\s-]*time|remote|hybrid|onsite|on[\s-]*site|paid|unpaid|"
+    r"freelance|contract|summer|winter|fall|spring|entry[\s-]*level|junior|mid[\s-]*level|senior|"
+    r"new[\s-]*grad|graduate|fresher|software|web|full[\s-]*stack|front[\s-]*end|back[\s-]*end|backend|"
+    r"frontend|mobile|ios|android|python|react|node|js|javascript|typescript|java|rust|go|php|"
+    r"shopify|wordpress|ai|ml|ai/ml|genai|llm|artificial\s+intelligence|machine\s+learning|"
+    r"deep\s+learning|data\s+science|data|cyber[\s-]*security|security|infosec|forward\s+deployed|"
+    r"fde|engineering|engineer|developer|development|dev|coding|programming|tech|it|cs|cse|swe|sde)"
+)
+_SEEKER_NOUN = (
+    r"(?:job|jobs|work|role|roles|position|positions|internship|internships|"
+    r"apprenticeship|apprenticeships|opportunity|opportunities|clients?|gigs?|employment|projects?)"
+)
+_SEEKER_TITLE_NOUN = (
+    r"(?:job|jobs|work|role|roles|position|positions|internship|internships|"
+    r"apprenticeship|apprenticeships|opportunity|opportunities|clients?|gigs?|employment)"
+)
+
+_NON_LISTING_TITLE_RE = re.compile(
+    rf"(?:"
+    rf"\[\s*(?:for\s*hire|portfolio|offer|promo|seeking\s+work|looking\s+for\s+work|job\s*seeker)\s*\]|"
+    rf"\bfor\s+hire\b|#forhire\b|#opentowork\b|#hireme\b|#jobseeker\b|#jobsearch\b|"
+    rf"\bopen\s+to\s+(?:work|internships?|freelance|new\s+(?:roles?|opportunities)|part[\s-]*time|full[\s-]*time)\b|"
+    rf"\bavailable\s+for\s+(?:hire|work|freelance|projects?|contracts?|gigs?|internships?)\b|"
+    rf"\bhire\s+me\b|"
+    rf"\b(?:is\s+)?anyone\s+(?:here\s+)?hiring\b|"
+    rf"\b(?:looking|searching|hunting)\s+for\s+(?:a\s+|an\s+|my\s+(?:first\s+|next\s+)?)?(?:{_SEEKER_ROLE_ADJ}\s*(?:[/,&-]\s*|\bor\b\s+)?){{0,6}}{_SEEKER_NOUN}\b|"
+    rf"\bseeking\s+(?:a\s+|an\s+|my\s+(?:first\s+|next\s+)?)?(?:{_SEEKER_ROLE_ADJ}\s*(?:[/,&-]\s*|\bor\b\s+)?){{0,6}}{_SEEKER_TITLE_NOUN}\b|"
+    rf"\b(?:need|needs|needing)\s+(?:a\s+|an\s+)?(?:{_SEEKER_ROLE_ADJ}\s*){{0,3}}(?:job|work|internship|referral)\b|"
+    rf"\b(?:student|new\s+grad|graduate|fresher)\s+(?:looking|seeking|searching)\b|"
+    rf"\b(?:i\s+(?:build|finish|create|design|develop|make|offer|turn)|i(?:'m|’m|\s+am)\s+a\s+freelance)\b|"
+    rf"\b(?:my|check\s+out\s+my|here(?:'s|’s|\s+is)\s+my|roast\s+my|review\s+my|critique\s+my|feedback\s+on\s+my)\s+(?:portfolio|services|resume|cv)\b|"
+    rf"\b(?:portfolio|resume)\s+(?:review|critique|feedback)\b|"
+    rf"\boffering\s+(?:free\s+)?(?:[\w/+#-]+\s+){{0,4}}(?:help|services?|mentoring)\b|"
+    rf"\b(?:learn\s+and\s+build|practice\s+and\s+build|projects?\s+together)\b|"
+    rf"\bposition\s+(?:has\s+been\s+)?filled\b|\bclosed\b|"
+    rf"^\s*who(?:'s|’s|\s+is)\s+hiring\b|"
+    rf"^\s*who\s+wants\s+to\s+be\s+hired\b|"
+    rf"\bi\s+made\s+a\s+list\s+of\b|"
+    rf"\bjobs?\s+hiring\s+this\s+week\b|"
+    rf"\b\d{{2,4}}\s+remote\s+(?:jobs?|roles?)\b|"
+    rf"\bmake\s+extra\s+money\b"
+    rf")",
+    re.I,
+)
+_BARE_HIRING_TITLE_RE = re.compile(r"^\s*(?:\[\s*hiring\s*\]|hiring\s*[:!-]?)\s*$", re.I)
+
+_NON_LISTING_BODY_RE = re.compile(
+    rf"(?:"
+    rf"\[\s*(?:for\s*hire|portfolio)\s*\]|#forhire\b|#opentowork\b|#hireme\b|#jobseeker\b|"
+    rf"\bopen\s+to\s+work\b|\bhire\s+me\b|"
+    rf"\b(?:is\s+)?anyone\s+(?:here\s+)?hiring\b|"
+    rf"\b(?:can|could|would)\s+(?:anyone|someone)\s+(?:hire|refer|recommend)\s+me\b|"
+    rf"\b(?:i(?:'m|’m|\s+am)|i\s+have\s+been)\s+(?:actively\s+|currently\s+)?(?:looking\s+for|searching\s+for|hunting\s+for|seeking)\s+(?:a\s+|an\s+|my\s+(?:first\s+|next\s+)?)?(?:{_SEEKER_ROLE_ADJ}\s*(?:[/,&-]\s*|\bor\b\s+)?){{0,6}}{_SEEKER_NOUN}\b|"
+    rf"(?:^|\n)\s*(?:looking\s+for|seeking)\s+(?:a\s+|an\s+|my\s+)?(?:{_SEEKER_ROLE_ADJ}\s*(?:[/,&-]\s*|\bor\b\s+)?){{0,6}}{_SEEKER_TITLE_NOUN}\b|"
+    rf"\b(?:i(?:'m|’m|\s+am)|currently)\s+(?:open\s+to|available\s+for)\s+(?:taking\s+on\s+)?(?:work|hire|freelance(?:\s+[\w-]+){{0,3}}|new\s+(?:roles?|clients?|projects?|opportunities)|internships?|part[\s-]*time|full[\s-]*time|contract|gigs?|projects?)\b|"
+    rf"(?:^|\n)\s*open\s+to\s+(?:internships?|work|hire|freelance|part[\s-]*time|full[\s-]*time|contract|roles?|opportunities)\b|"
+    rf"\b(?:looking\s+to|trying\s+to|hoping\s+to)\s+(?:land|get|find|secure)\s+(?:my\s+(?:first|next)|a|an)\s+(?:job|role|internship|position|client|gig)\b|"
+    rf"\bi(?:'m|’m|\s+am)\s+(?:a\s+|an\s+)?(?:\d(?:st|nd|rd|th)[\s-]*year|final[\s-]*year|undergrad(?:uate)?|cs|cse|computer\s+science|b\.?tech|college|university|international)\s+student\b|"
+    rf"\bi(?:'m|’m|\s+am)\s+(?:teaching\s+my\s*self|self[\s-]*taught)\b|"
+    rf"\b(?:attaching|attached|sharing|here(?:'s|’s|\s+is)|check\s+out|view|visit|see|browse)\s+my\s+(?:resume|cv|portfolio|github|services|rates?|pricing)\b|"
+    rf"(?:^|\n)\s*(?:my\s+)?(?:portfolio|resume|cv|portfolio\s+link|website\s*/\s*portfolio)\s*:\s*\[?https?://|"
+    rf"\b(?:opening\s+up\s+slots|taking\s+on\s+(?:new\s+)?(?:clients?|projects?|freelance)|accepting\s+(?:new\s+)?(?:clients?|projects?|commissions?))\b|"
+    rf"\bi\s+(?:turn\s+[\w\s]{{1,20}}\s+into|build|create|design|develop|offer|provide|deliver|craft)\s+(?:custom\s+|responsive\s+|modern\s+|clean\s+|fast\s+|scalable\s+|production[\s-]*ready\s+|full[\s-]*stack\s+|web\s+|mobile\s+|ai\s+){{0,3}}(?:websites?|web\s*apps?|apps?|landing\s+pages?|shopify\s+stores?|wordpress\s+sites?|webflow\s+sites?|bots?|scrapers?|apis?|backends?|frontends?|dashboards?|freelance\s+services?)\b|"
+    rf"\bdm\s+me\s+(?:your\s+project|if\s+you\s+need|for\s+(?:a\s+)?(?:quote|rates?|pricing|my\s+portfolio|my\s+resume))\b|"
+    rf"\boffering\s+(?:free\s+)?(?:[\w/+#-]+\s+){{0,4}}(?:help|services?|mentoring)\b|"
+    rf"\bmy\s+(?:hourly\s+|daily\s+)?(?:rate|rates|pricing)\s+(?:is|are|starts?\s+at)\b|"
+    rf"\b(?:team\s+up|learn\s+and\s+build|practice\s+and\s+build)\b.{{0,50}}\btogether\b|"
+    rf"\bbuild\s+(?:some\s+)?(?:cool\s+)?(?:side\s+|full[\s-]*stack\s+)?projects?\s+together\b|"
+    rf"\b(?:paid\s+research\s+study|live\s+role\s+tracker|tracking\s+open\s+listings\s+across)\b|"
+    rf"\bwelcome\s+to\s+the\s+(?:trial|first\s+official)\s+post\s+of\s+[\"']?who['’]s\s+hiring"
+    rf")",
+    re.I,
+)
+
+
+def is_specialized_category(job) -> bool:
+    """Return whether a listing belongs to the AI/ML or cybersecurity tracks."""
+    if not isinstance(job, dict):
+        return False
+    return _text(job.get("category")).lower() in _SPECIALIZED_CATEGORY_SET
+
+
+def is_non_listing_text(title, description="", flair="") -> bool:
+    """Return whether title/flair/description indicate a job seeker, self-promo/portfolio ad, or non-listing thread."""
+    clean_title = _ZERO_WIDTH_RE.sub("", _text(title))
+    clean_flair = _ZERO_WIDTH_RE.sub("", _text(flair))
+    clean_desc = _ZERO_WIDTH_RE.sub("", _text(description))
+    if clean_flair and _NON_LISTING_TITLE_RE.search(clean_flair):
+        return True
+    if clean_title and (_NON_LISTING_TITLE_RE.search(clean_title) or _BARE_HIRING_TITLE_RE.search(clean_title)):
+        return True
+    if clean_desc and _NON_LISTING_BODY_RE.search(clean_desc):
+        return True
+    return False
+
+
+def is_non_listing_post(job) -> bool:
+    """Return whether a catalog listing record is a seeker, portfolio/service ad, or meta thread."""
+    if not isinstance(job, dict):
+        return False
+    return is_non_listing_text(job.get("title", ""), job.get("description", ""))
 
 _EXPLICIT_EXPERIENCE = {"entry-level", "mid-level", "senior", "phd"}
 _INTERNSHIP_TYPES = {"internship", "apprenticeship"}

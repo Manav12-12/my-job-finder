@@ -53,6 +53,24 @@ class StaticExportTests(unittest.TestCase):
                     "category": "software",
                     "expires_at": 1,
                 },
+                {
+                    "url": "https://www.reddit.com/r/webdevjobs/comments/bad1/portfolio/",
+                    "title": "[Hiring] Web Developer | $15/hr",
+                    "company": "Reddit r/webdevjobs",
+                    "description": "I turn Figma designs into responsive websites.\nPortfolio: https://example.dev/",
+                    "eligibility": "worldwide",
+                    "employment": "contract",
+                    "category": "software",
+                },
+                {
+                    "url": "https://www.reddit.com/r/remotejs/comments/bad2/student/",
+                    "title": "4th year CSE student looking for a remote internship",
+                    "company": "Reddit r/remotejs",
+                    "description": "Looking for a remote internship.",
+                    "eligibility": "worldwide",
+                    "employment": "internship",
+                    "category": "machine-learning",
+                },
             ])
             store.refresh("internshala:Internshala", [
                 {
@@ -207,6 +225,38 @@ class StaticExportTests(unittest.TestCase):
         assert.notDeepStrictEqual(o1, o2);
         const firstFiveSources = new Set(o1.slice(0, 5).map((u) => pool.find((j) => j.url === u).sources[0]));
         assert.strictEqual(firstFiveSources.size, 5);
+
+        // Compact location helper collapses country walls of text
+        const huge = Array.from({{ length: 30 }}, (_, i) => "Remote in Country" + i).concat(["Remote in India"]).join("; ");
+        assert.strictEqual(app.compactLocation(huge, "india"), "Worldwide remote (incl. India)");
+        assert.strictEqual(app.compactLocation("Remote - India; Bengaluru"), "Remote - India; Bengaluru");
+
+        // Route filtering: /jobs and /internships show only AI & Cybersecurity; /remote and /paid-work allow software
+        const routeSample = [
+          {{ url: "https://ex/ai-job", employment: "contract", category: "machine-learning", eligibility: "worldwide", is_remote: true, pay: {{ status: "paid" }}, sources: ["himalayas:Himalayas"] }},
+          {{ url: "https://ex/cyber-job", employment: "full-time", category: "cybersecurity", eligibility: "worldwide", is_remote: true, pay: {{ status: "unspecified" }}, sources: ["greenhouse:okta"] }},
+          {{ url: "https://ex/sw-job", employment: "contract", category: "software", eligibility: "worldwide", is_remote: true, pay: {{ status: "paid" }}, sources: ["freelancer:Freelancer"] }},
+          {{ url: "https://ex/ai-intern", employment: "internship", category: "machine-learning", eligibility: "india", is_remote: true, pay: {{ status: "paid" }}, sources: ["internshala:Internshala"] }},
+          {{ url: "https://ex/cyber-intern", employment: "apprenticeship", category: "cybersecurity", eligibility: "india", is_remote: true, pay: {{ status: "paid" }}, sources: ["internshala:Internshala"] }},
+          {{ url: "https://ex/sw-intern", employment: "internship", category: "software", eligibility: "india", is_remote: true, pay: {{ status: "paid" }}, sources: ["internshala:Internshala"] }},
+        ];
+        const nowSec = Math.floor(Date.now() / 1000);
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/jobs", nowSec).map((j) => j.url),
+          ["https://ex/ai-job", "https://ex/cyber-job"]
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/internships", nowSec).map((j) => j.url),
+          ["https://ex/ai-intern", "https://ex/cyber-intern"]
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/remote", nowSec).map((j) => j.url),
+          routeSample.map((j) => j.url)
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/paid-work", nowSec).map((j) => j.url),
+          ["https://ex/ai-job", "https://ex/sw-job"]
+        );
 
         // XSS URL guard
         assert.strictEqual(app.safeHttpUrl("javascript:alert(1)"), "");

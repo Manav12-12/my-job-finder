@@ -903,9 +903,139 @@ class SourcesTest(unittest.TestCase):
         upwork_rows = [
             {"title": "Python Freelance Developer", "company": "Client", "url": "https://www.upwork.com/jobs/1", "location": "Worldwide"},
             {"title": "Python Freelance Developer", "company": "Client", "url": "https://example.org/jobs/direct", "location": "Worldwide"},
+            {"title": "Work-from-anywhere jobs hiring this week: 424 remote roles", "company": "Digest", "url": "https://example.org/jobs/digest", "location": "Worldwide"},
         ]
         direct_only, _ = self.fetch_rows("json", [upwork_rows], url=URL, authorized=True)
         self.assertEqual([j["url"] for j in direct_only], ["https://example.org/jobs/direct"])
+
+        # Gzip-compressed feeds decompress cleanly and respect max_bytes
+        import gzip
+        payload_bytes = gzip.compress(json.dumps([{
+            "title": "Python Backend Contractor",
+            "company": "CompressedCo",
+            "url": "https://example.org/jobs/gzip-1",
+            "location": "; ".join([f"Remote in Country{i}" for i in range(25)] + ["Remote in India"]),
+        }]).encode())
+        with patch("internship_finder.sources.urlopen", return_value=BytesIO(payload_bytes)):
+            gz_jobs = list(fetch({
+                "sources": [{"type": "json", "url": URL, "authorized": True}],
+                "filters": {"categories": ["software"]},
+            }))
+        self.assertEqual(len(gz_jobs), 1)
+        self.assertEqual(gz_jobs[0]["location"], "Worldwide remote (incl. India)")
+
+    def test_reddit_rejects_misused_hiring_seekers_and_portfolio_self_promo(self):
+        payload = {"data": [
+            {
+                "subreddit": "webdevjobs",
+                "title": "[hiring]",
+                "permalink": "/r/webdevjobs/comments/s1/bare/",
+                "selftext": "Is Anyone hiring junior front end developers... Im teaching my self html,css & js",
+                "link_flair_text": "Hiring",
+                "author": "learner",
+                "created_utc": 1_796_550_000,
+            },
+            {
+                "subreddit": "webdevjobs",
+                "title": "[Hiring] Web Developer — Webflow, WordPress & JavaScript | $15/hr",
+                "permalink": "/r/webdevjobs/comments/s2/portfolio/",
+                "selftext": "I turn Figma designs into responsive websites.\nPortfolio: https://example.dev/\nDM me your project details.",
+                "link_flair_text": "Hiring",
+                "author": "freelancer_promo",
+                "created_utc": 1_796_550_100,
+            },
+            {
+                "subreddit": "jobbit",
+                "title": "Seeking full time Artificial Intelligence Engineer or Forward Deployed Engineer roles as a New Grad",
+                "permalink": "/r/jobbit/comments/s3/newgrad/",
+                "selftext": "Hi all, I am seeking full-time AI engineer roles. Attaching my resume and GitHub.",
+                "link_flair_text": "",
+                "author": "newgrad",
+                "created_utc": 1_796_550_200,
+            },
+            {
+                "subreddit": "remotejs",
+                "title": "4th year CSE student looking for a remote internship",
+                "permalink": "/r/remotejs/comments/s4/student/",
+                "selftext": "Looking for a remote software/full-stack/backend internship.\nPortfolio: https://student.dev",
+                "link_flair_text": "",
+                "author": "student",
+                "created_utc": 1_796_550_300,
+            },
+            {
+                "subreddit": "webdevjobs",
+                "title": "[Hiring] Looking for Shopify developer - Budget: $2,500",
+                "permalink": "/r/webdevjobs/comments/s5/real_client/",
+                "selftext": "Remote worldwide project. Send your portfolio, pricing and availability.",
+                "link_flair_text": "Hiring",
+                "author": "agency_client",
+                "created_utc": 1_796_550_400,
+            },
+        ]}
+        jobs, _ = self.fetch_rows("reddit", [payload], subreddit="webdevjobs", company="Reddit r/webdevjobs")
+        self.assertEqual([j["title"] for j in jobs], ["[Hiring] Looking for Shopify developer - Budget: $2,500"])
+
+    def test_category_classification_does_not_misclassify_non_ai_or_non_cyber_jobs(self):
+        rows = [
+            {
+                "title": "Frontend Developer Intern",
+                "url": URL + "/fe-intern",
+                "location": "Remote",
+                "description": "SixSense builds an AI platform. Build React and TypeScript UI components.",
+            },
+            {
+                "title": "Full-stack Developer for Law Firm Website Redesign",
+                "url": URL + "/law-web",
+                "location": "Remote",
+                "description": "Redesign our site so it appears in AI search results.",
+            },
+            {
+                "title": "Optimisation appli Android (Kotlin)",
+                "url": URL + "/android-fr",
+                "location": "Remote",
+                "description": "J'ai besoin d'optimiser mon application Android avec Kotlin.",
+            },
+            {
+                "title": "AI Marketer",
+                "url": URL + "/ai-mkt",
+                "location": "Remote",
+                "description": "Run growth campaigns.",
+            },
+            {
+                "title": "Biotechnology Research Scientist - Genomics",
+                "url": URL + "/bio",
+                "location": "Remote",
+                "description": "Wet lab sequencing workflows.",
+            },
+            {
+                "title": "Retail Store Manager - 80 USD/hr",
+                "url": URL + "/retail",
+                "location": "Remote",
+                "description": "Review AI answers about retail operations.",
+            },
+            {
+                "title": "Machine Learning Engineer",
+                "url": URL + "/ml-real",
+                "location": "Remote",
+                "description": "Train PyTorch models.",
+            },
+            {
+                "title": "Application Security Engineer",
+                "url": URL + "/appsec-real",
+                "location": "Remote",
+                "description": "Perform security reviews and vulnerability research.",
+            },
+        ]
+        jobs, _ = self.fetch_rows("json", [rows], url=URL, authorized=True)
+        by_url = {j["url"]: j["category"] for j in jobs}
+        self.assertEqual(by_url[URL + "/fe-intern"], "software")
+        self.assertEqual(by_url[URL + "/law-web"], "software")
+        self.assertEqual(by_url[URL + "/android-fr"], "software")
+        self.assertEqual(by_url[URL + "/ml-real"], "machine-learning")
+        self.assertEqual(by_url[URL + "/appsec-real"], "cybersecurity")
+        self.assertNotIn(URL + "/ai-mkt", by_url)
+        self.assertNotIn(URL + "/bio", by_url)
+        self.assertNotIn(URL + "/retail", by_url)
 
 
 if __name__ == "__main__":

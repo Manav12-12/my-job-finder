@@ -21,6 +21,7 @@
   };
 
   const INTERNSHIP_TYPES = new Set(["internship", "apprenticeship"]);
+  const SPECIALIZED_CATEGORIES = new Set(["machine-learning", "cybersecurity"]);
 
   const EXPERIENCE_FILTER_OPTIONS = [
     "entry-level",
@@ -211,6 +212,42 @@
     return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
   }
 
+  const LOC_INDIA_RE = /\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|gurugram|gurgaon|chennai|noida|kolkata)\b/i;
+  const LOC_REMOTE_RE = /\b(?:remote|world[\s-]?wide|anywhere|global|distributed|wfh)\b/i;
+
+  function compactLocation(location, eligibility = "", maxItems = 3) {
+    const text = typeof location === "string" ? location.trim() : "";
+    if (!text) return "";
+    let rawParts = text.split(";").map((p) => p.trim()).filter(Boolean);
+    if (rawParts.length === 1 && text.length > 140 && (text.match(/,/g) || []).length >= 6) {
+      rawParts = text.split(",").map((p) => p.trim()).filter(Boolean);
+    }
+    const seen = new Set();
+    const parts = [];
+    for (const part of rawParts) {
+      const key = part.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        parts.push(part);
+      }
+    }
+    const joined = parts.join("; ");
+    if (parts.length <= maxItems && joined.length <= 120) return joined;
+
+    const hasIndia = parts.some((p) => LOC_INDIA_RE.test(p));
+    const hasRemote = eligibility === "worldwide" || parts.some((p) => LOC_REMOTE_RE.test(p));
+    if (parts.length >= 12) {
+      if (hasRemote) return hasIndia ? "Worldwide remote (incl. India)" : "Worldwide remote";
+      if (hasIndia) return `India (+${parts.length - 1} other regions)`;
+      return `${parts[0].slice(0, 45)} (+${parts.length - 1} more)`;
+    }
+    const priority = (p) => (LOC_INDIA_RE.test(p) ? 0 : LOC_REMOTE_RE.test(p) ? 1 : 2);
+    const ordered = parts.slice().sort((a, b) => priority(a) - priority(b));
+    const shown = ordered.slice(0, maxItems).map((p) => (p.length <= 50 ? p : `${p.slice(0, 47).trimEnd()}...`));
+    const extra = parts.length - shown.length;
+    return extra > 0 ? `${shown.join("; ")} (+${extra} more)` : shown.join("; ");
+  }
+
   function optionLabel(value) {
     const map = {
       "machine-learning": "AI / Machine learning",
@@ -285,12 +322,18 @@
     return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {};
   }
 
+  function cleanJobSnapshot(job) {
+    const copy = { ...job };
+    delete copy._haystack;
+    return copy;
+  }
+
   function setSavedState(job, saved) {
     const savedSet = getSavedSet();
     const snapshots = getSavedSnapshots();
     if (saved) {
       savedSet.add(job.url);
-      snapshots[job.url] = { ...job };
+      snapshots[job.url] = cleanJobSnapshot(job);
     } else {
       savedSet.delete(job.url);
       delete snapshots[job.url];
@@ -307,7 +350,7 @@
     if (applied) {
       appliedSet.add(job.url);
       savedSet.add(job.url);
-      snapshots[job.url] = { ...job };
+      snapshots[job.url] = cleanJobSnapshot(job);
       writeJsonStorage(STORAGE_KEYS.saved, Array.from(savedSet).sort());
       writeJsonStorage(STORAGE_KEYS.savedListings, snapshots);
     } else {
@@ -324,7 +367,8 @@
     const byUrl = new Map(catalogJobs.map((j) => [j.url, j]));
     const savedListings = {};
     for (const url of savedSet) {
-      savedListings[url] = byUrl.get(url) || snapshots[url] || { url, title: url, sources: [] };
+      const sourceJob = byUrl.get(url) || snapshots[url];
+      savedListings[url] = sourceJob ? cleanJobSnapshot(sourceJob) : { url, title: url, sources: [] };
     }
     return {
       version: 1,
@@ -638,6 +682,7 @@
   }
 
   function searchHaystack(job) {
+    if (typeof job._haystack === "string") return job._haystack;
     const pay = job.pay || {};
     const parts = [
       job.title,
@@ -653,7 +698,9 @@
       pay.label || "",
       pay.status && pay.status !== "unspecified" ? pay.status : "",
     ];
-    return parts.filter(Boolean).join(" ").toLowerCase();
+    const haystack = parts.filter(Boolean).join(" ").toLowerCase();
+    job._haystack = haystack;
+    return haystack;
   }
 
   function termMatches(term, haystack) {
@@ -941,7 +988,8 @@
     if (isSelected) tags.push(["selected-indicator", "Selected"]);
 
     const badges = tags.map(([cls, label]) => `<span class="${cls}">${escapeHtml(label)}</span>`).join("");
-    const metaLoc = job.location ? ` · ${escapeHtml(job.location)}` : "";
+    const cleanLoc = compactLocation(job.location, job.eligibility);
+    const metaLoc = cleanLoc ? ` · ${escapeHtml(cleanLoc)}` : "";
     const dateHtml = job.pub_iso ? formatUtcDate(job.pub_iso, job.pub_tz !== false) : "Unknown";
     const provenance = (job.sources || []).join(", ");
 
@@ -1036,19 +1084,8 @@
 </section>`;
   }
 
-  function getJobsForRoute(path, savedSet, nowSec) {
-    if (path === "/saved") {
-      const byUrl = new Map(catalogJobs.map((j) => [j.url, j]));
-      const snapshots = getSavedSnapshots();
-      const out = [];
-      for (const url of savedSet) {
-        const job = byUrl.get(url) || snapshots[url];
-        if (job) out.push(job);
-      }
-      return out;
-    }
-
-    let list = catalogJobs.filter((job) => {
+  function filterJobsForRoute(jobs, path, nowSec) {
+    let list = jobs.filter((job) => {
       if (typeof job.expires_at === "number" && job.expires_at <= nowSec) return false;
       const srcs = job.sources || [];
       if ((job.stale || job.expires_at == null) && srcs.length && srcs.every((s) => s.startsWith("unstop:"))) {
@@ -1058,9 +1095,9 @@
     });
 
     if (path === "/internships") {
-      list = list.filter((j) => INTERNSHIP_TYPES.has(j.employment));
+      list = list.filter((j) => INTERNSHIP_TYPES.has(j.employment) && SPECIALIZED_CATEGORIES.has(j.category));
     } else if (path === "/jobs") {
-      list = list.filter((j) => !INTERNSHIP_TYPES.has(j.employment));
+      list = list.filter((j) => !INTERNSHIP_TYPES.has(j.employment) && SPECIALIZED_CATEGORIES.has(j.category));
     } else if (path === "/remote") {
       list = list.filter((j) => Boolean(j.is_remote));
     } else if (path === "/paid-work") {
@@ -1074,6 +1111,20 @@
       );
     }
     return list;
+  }
+
+  function getJobsForRoute(path, savedSet, nowSec) {
+    if (path === "/saved") {
+      const byUrl = new Map(catalogJobs.map((j) => [j.url, j]));
+      const snapshots = getSavedSnapshots();
+      const out = [];
+      for (const url of savedSet) {
+        const job = byUrl.get(url) || snapshots[url];
+        if (job) out.push(job);
+      }
+      return out;
+    }
+    return filterJobsForRoute(catalogJobs, path, nowSec);
   }
 
   function renderCatalogView(path, params) {
@@ -1442,6 +1493,8 @@ ${heading}
   if (typeof globalThis !== "undefined") {
     globalThis.__INTERNSHIP_FINDER_STATIC__ = {
       assessFit,
+      compactLocation,
+      filterJobsForRoute,
       parseSearchQuery,
       matchesSearch,
       sortJobs,

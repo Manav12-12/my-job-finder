@@ -25,8 +25,11 @@ from .classify import (
     PAY_FILTER_OPTIONS,
     SORT_OPTIONS,
     apply_cursor,
+    compact_location,
     experience_level,
+    is_non_listing_post,
     is_remote_listing,
+    is_specialized_category,
     matches_experience,
     matches_pay,
     pay_info,
@@ -99,6 +102,17 @@ FIT_FIELDS = {
     "unknowns": "Uncertain criteria",
 }
 ASSETS = Path(__file__).with_name("workspace")
+_ASSET_CACHE = {}
+
+
+def _read_asset(filename):
+    path = ASSETS / filename
+    mtime = path.stat().st_mtime_ns
+    cached = _ASSET_CACHE.get(filename)
+    if cached is None or cached[0] != mtime:
+        cached = (mtime, path.read_text(encoding="utf-8"))
+        _ASSET_CACHE[filename] = cached
+    return cached[1]
 
 
 def active_sources(config):
@@ -352,7 +366,7 @@ def employment_group(employment):
 def listing(job, resume, target, now):
     title = escape(str(job.get("title", "Untitled listing")))
     company = escape(str(job.get("company", "")))
-    location = escape(str(job.get("location", "")))
+    location = escape(compact_location(job.get("location", ""), eligibility=str(job.get("eligibility") or "")))
     url = escape(job["url"])
     description = str(job.get("description", ""))
     provenance = escape(", ".join(job["sources"]))
@@ -563,15 +577,22 @@ def catalog_section(jobs, resume, path, query, now):
         jobs = [
             job for job in jobs
             if (job.get("expires_at") is None or job["expires_at"] > now)
+            and not is_non_listing_post(job)
             and not (
                 (job["stale"] or job.get("expires_at") is None)
                 and all(source.startswith("unstop:") for source in job["sources"])
             )
         ]
     if path == "/internships":
-        jobs = [job for job in jobs if job.get("employment") in INTERNSHIP_TYPES]
+        jobs = [
+            job for job in jobs
+            if job.get("employment") in INTERNSHIP_TYPES and is_specialized_category(job)
+        ]
     elif path == "/jobs":
-        jobs = [job for job in jobs if job.get("employment") not in INTERNSHIP_TYPES]
+        jobs = [
+            job for job in jobs
+            if job.get("employment") not in INTERNSHIP_TYPES and is_specialized_category(job)
+        ]
     elif path == "/remote":
         jobs = [job for job in jobs if is_remote_listing(job)]
     elif path == "/paid-work":
@@ -800,8 +821,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
         }
         if path in assets:
             filename, content_type = assets[path]
-            self.respond(HTTPStatus.OK, (ASSETS / filename).read_text(encoding="utf-8"),
-                         content_type=content_type)
+            self.respond(HTTPStatus.OK, _read_asset(filename), content_type=content_type)
             return
         if path not in WORKSPACE_PATHS:
             self.respond(HTTPStatus.NOT_FOUND, "Page not found")

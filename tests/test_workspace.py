@@ -44,12 +44,17 @@ def fixture():
                 for index in range(PAGE_SIZE + 3)
             ]
             jobs.extend([
-                dict(url=JOB + "fallback", title="Python fallback", employment="contract", eligibility="india"),
-                dict(url=JOB + "excluded", title="Python restricted", employment="contract", eligibility="restricted"),
+                dict(url=JOB + "fallback", title="Python fallback", employment="contract",
+                     eligibility="india", category="machine-learning"),
+                dict(url=JOB + "excluded", title="Python restricted", employment="contract",
+                     eligibility="restricted", category="machine-learning"),
                 dict(url=JOB + "intern", title="Python internship", employment="internship",
+                     category="machine-learning",
                      description="Build and test machine learning models. " * 8 + "Full description ending."),
-                dict(url=JOB + "apprentice", title="Python apprenticeship", employment="apprenticeship"),
-                dict(url=JOB + "expired", title="Expired bookmark", employment="contract", expires_at=1),
+                dict(url=JOB + "apprentice", title="Python apprenticeship", employment="apprenticeship",
+                     category="cybersecurity"),
+                dict(url=JOB + "expired", title="Expired bookmark", employment="contract",
+                     category="machine-learning", expires_at=1),
             ])
             store.refresh("fixture", jobs)
             store.set_saved(JOB + "expired", True)
@@ -264,9 +269,11 @@ class WorkspaceTests(unittest.TestCase):
         with self.product.store() as store:
             store.refresh("fixture", [
                 dict(url=JOB + "direct", title="Direct Apply Role",
+                     category="machine-learning",
                      apply_url="https://apply.example.org/role/1",
                      published_at="2025-06-10T12:00:00Z"),
                 dict(url=JOB + "fallback-apply", title="Fallback Apply Role",
+                     category="cybersecurity",
                      published_at="2025-06-09T12:00:00Z"),
             ])
         html = self.page("/jobs?sort=newest")
@@ -520,6 +527,7 @@ class WorkspaceTests(unittest.TestCase):
                     url=f"{JOB}alpha-{index:02}",
                     title=f"Alpha Role {index:02}",
                     employment="full-time",
+                    category="machine-learning",
                     description=f"Salary: ${100 + index}k/yr.",
                     published_at=f"2025-07-{(index % 20) + 1:02}T10:00:00Z",
                 )
@@ -530,6 +538,7 @@ class WorkspaceTests(unittest.TestCase):
                     url=f"{JOB}beta-{index:02}",
                     title=f"Beta Role {index:02}",
                     employment="full-time",
+                    category="cybersecurity",
                     description=f"Salary: ${200 + index}k/yr.",
                     published_at=f"2025-08-{(index % 20) + 1:02}T10:00:00Z",
                 )
@@ -796,6 +805,105 @@ class WorkspaceTests(unittest.TestCase):
             '<button class="is-saved" name="saved" value="0" aria-pressed="true">Remove saved listing</button>',
             applied_html,
         )
+
+    def test_jobs_and_internships_restrict_to_ai_and_cyber_while_remote_and_paid_work_keep_software(self):
+        with self.product.store() as store:
+            store.refresh("section-filter-feed", [
+                dict(
+                    url=JOB + "ai-job",
+                    title="Applied AI Engineer",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    pay="$80/hr",
+                    published_at="2026-12-06T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "cyber-job",
+                    title="Cloud Security Engineer",
+                    employment="full-time",
+                    eligibility="worldwide",
+                    category="cybersecurity",
+                    published_at="2026-12-06T10:01:00Z",
+                ),
+                dict(
+                    url=JOB + "sw-job",
+                    title="Shopify Theme Developer",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="software",
+                    pay="$60/hr",
+                    published_at="2026-12-06T10:02:00Z",
+                ),
+                dict(
+                    url=JOB + "ai-intern",
+                    title="Deep Learning Intern",
+                    employment="internship",
+                    eligibility="india",
+                    category="machine-learning",
+                    published_at="2026-12-06T10:03:00Z",
+                ),
+                dict(
+                    url=JOB + "cyber-intern",
+                    title="SOC Analyst Intern",
+                    employment="internship",
+                    eligibility="india",
+                    category="cybersecurity",
+                    published_at="2026-12-06T10:04:00Z",
+                ),
+                dict(
+                    url=JOB + "sw-intern",
+                    title="WordPress Web Dev Intern",
+                    employment="internship",
+                    eligibility="india",
+                    category="software",
+                    published_at="2026-12-06T10:05:00Z",
+                ),
+                dict(
+                    url=JOB + "seeker-post",
+                    title="4th year CSE student looking for a remote internship",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    description="Portfolio: https://student.example.dev",
+                    published_at="2026-12-06T10:06:00Z",
+                ),
+                dict(
+                    url=JOB + "portfolio-post",
+                    title="[Hiring] Web Developer | $15/hr",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="software",
+                    description="I turn Figma designs into responsive websites.\nPortfolio: https://dev.example.dev",
+                    pay="$15/hr",
+                    published_at="2026-12-06T10:07:00Z",
+                ),
+            ])
+
+        jobs_html = self.page("/jobs?sort=newest")
+        self.assertIn("Applied AI Engineer", jobs_html)
+        self.assertIn("Cloud Security Engineer", jobs_html)
+        self.assertNotIn("Shopify Theme Developer", jobs_html)
+        self.assertNotIn("WordPress Web Dev Intern", jobs_html)
+        self.assertNotIn("Web Developer | $15/hr", jobs_html)
+
+        intern_html = self.page("/internships?sort=newest")
+        self.assertIn("Deep Learning Intern", intern_html)
+        self.assertIn("SOC Analyst Intern", intern_html)
+        self.assertNotIn("WordPress Web Dev Intern", intern_html)
+        self.assertNotIn("4th year CSE student", intern_html)
+
+        remote_html = self.page("/remote?sort=newest")
+        self.assertIn("Shopify Theme Developer", remote_html)
+        self.assertIn("WordPress Web Dev Intern", remote_html)
+        self.assertIn("Applied AI Engineer", remote_html)
+        self.assertNotIn("4th year CSE student", remote_html)
+        self.assertNotIn("Web Developer | $15/hr", remote_html)
+
+        paid_html = self.page("/paid-work?sort=newest")
+        self.assertIn("Shopify Theme Developer", paid_html)
+        self.assertIn("Applied AI Engineer", paid_html)
+        self.assertNotIn("Web Developer | $15/hr", paid_html)
 
 
 @unittest.skipUnless(os.environ.get("WORKSPACE_CHROMIUM") == "1", "opt in with WORKSPACE_CHROMIUM=1")

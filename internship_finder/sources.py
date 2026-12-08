@@ -2,6 +2,7 @@
 
 import json
 import re
+import zlib
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -13,6 +14,8 @@ from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
+
+from .classify import compact_location, is_non_listing_text
 
 
 ENDPOINTS = {
@@ -115,19 +118,22 @@ ROLE_PATTERNS = {
 }
 NON_TECH_TITLE = re.compile(
     r"\b(?:sales|account executive|business development|bdr|sdr|recruiter|recruiting|"
-    r"talent acquisition|marketing|social media|video editor|video editing|reels|tiktok|youtube|"
-    r"scriptwriter|graphic design\w*|industrial design\w*|product rendering|3d artist|animator|"
-    r"copywriter|content (?:writer|developer|creator|manager)|customer success|customer support|"
-    r"virtual assistant|bookkeep\w*|accountant|human resources|hr manager|legal counsel|"
-    r"paralegal|lawyer|attorney|investment banking|m&a|physician|nurse|dentist|pharmacist|"
-    r"real estate|cold call\w*|appointment setter|commission[\s-]*only|"
+    r"talent acquisition|marketing|marketer|social media|video (?:editor|editing|creation|making|producer|production)|"
+    r"reels|tiktok|youtube|scriptwriter|graphic design\w*|industrial design\w*|product rendering|"
+    r"3d artist|animator|copywriter|content (?:writer|developer|creator|manager|assistant|specialist)|"
+    r"customer success|customer support|virtual assistant|bookkeep\w*|accountant|human resources|"
+    r"hr manager|legal counsel|paralegal|lawyer|attorney|investment banking|m&a|physician|nurse|"
+    r"dentist|pharmacist|real estate|cold call\w*|appointment setter|commission[\s-]*only|"
     r"referral partner|girlfriend experience|illustration|mecha art|photography|translation|"
-    r"voice actor|podcast|tutor(?:ing)?)\b",
+    r"voice actor|voice recording|transcription|podcast|tutor(?:ing)?|spokesperson|partnerships|"
+    r"ads reviewer|product listing|biotechnology|pathology|wet lab|life sciences|genomics|"
+    r"clinical trial|drilling engineer\w*|energy project engineer\w*|electrical engineering expert|"
+    r"capital markets|private equity|retail store manager)\b",
     re.I,
 )
 REDDIT_FOR_HIRE_RE = re.compile(
     r"(?:\[\s*(?:for\s*hire|portfolio|offer|promo)\s*\]|\bfor\s+hire\b|\bopen\s+to\s+work\b|\bavailable\s+for\s+(?:hire|work)\b|"
-    r"\blooking\s+for\s+(?:a\s+|an\s+|my\s+)?(?:job|work|clients|projects?|freelance\s+work|remote\s+(?:job|work|role)|internship|role|opportunities)\b|"
+    r"\blooking\s+for\s+(?:a\s+|an\s+|my\s+)?(?:job|work|clients|projects?|freelance\s+work|remote\s+(?:job|work|role|internship)|internship|role|opportunities)\b|"
     r"\bseeking\s+(?:a\s+|an\s+)?(?:job|work|role|internship|clients|opportunities)\b|\bhire\s+me\b|"
     r"\bi\s+(?:build|finish|create|design|develop|make|offer)\b|\bmy\s+(?:portfolio|services)\b|"
     r"\bposition\s+(?:has\s+been\s+)?filled\b|\bclosed\b)",
@@ -135,10 +141,10 @@ REDDIT_FOR_HIRE_RE = re.compile(
 )
 REDDIT_HIRING_RE = re.compile(
     r"(?:\[\s*hiring\s*\]|\bhiring\b|\blooking\s+for\s+(?:a|an|experienced|remote|freelance|part[\s-]*time|contract)?\s*"
-    r"(?:[\w./+#-]+\s+){0,3}(?:dev(?:eloper)?s?|engineers?|programmers?|coders?|freelancers?|contractors?|interns?|specialists?|experts?)|"
+    r"(?:[\w./+#-]+\s+){0,3}(?:dev(?:eloper)?s?|engineers?|programmers?|coders?|freelancers?|contractors?|interns?|specialists?|experts?)(?!\s*(?:roles?|positions?|jobs?|internships?|opportunities)\b)|"
     r"\bneed\s+(?:a|an)\s+(?:[\w./+#-]+\s+){0,3}(?:dev(?:eloper)?s?|engineers?|programmers?|coders?|freelancers?|website|web\s+app|script|scraper|bot|api)|"
     r"\b(?:dev(?:eloper)?|engineer|programmer|freelancer)\s+needed\b|"
-    r"\bseeking\s+(?:a|an)?\s*(?:[\w./+#-]+\s+){0,2}(?:dev(?:eloper)?s?|engineers?|freelancers?|contractors?)\b|"
+    r"\bseeking\s+(?:a|an)?\s*(?:[\w./+#-]+\s+){0,2}(?:dev(?:eloper)?s?|engineers?|freelancers?|contractors?)(?!\s*(?:roles?|positions?|jobs?|internships?|opportunities)\b)|"
     r"\bpaid\s+(?:remote\s+)?(?:internship|gig|project|contract|task)\b)",
     re.I,
 )
@@ -180,7 +186,10 @@ LOW_QUALITY_TITLE = re.compile(
     r"(?:ai|llm)\s+content\s+writers?|"
     r"ai\s+(?:data|training)\s+(?:specialists?|contributors?)|"
     r"(?:campus|student)\s+ambassadors?|"
-    r"for\s+ai\s+training"
+    r"for\s+ai\s+training|"
+    r"i\s+made\s+a\s+list\s+of\b|"
+    r"jobs?\s+hiring\s+this\s+week\b|"
+    r"\b\d{2,4}\s+remote\s+(?:jobs?|roles?)\b"
     r")\b",
     re.I,
 )
@@ -194,7 +203,9 @@ LOW_QUALITY_DESCRIPTION = re.compile(
     r"(?:ai|llm)\s+data\s+raters?|"
     r"campus\s+ambassador\s+(?:program|internship|role|position)|"
     r"as\s+a\s+campus\s+ambassador|"
-    r"(?:paid|pay)\s+per\s+task"
+    r"(?:paid|pay)\s+per\s+task|"
+    r"data\s*annotation(?:\.tech|\s+tech)|"
+    r"paid\s+research\s+study"
     r")\b",
     re.I,
 )
@@ -243,6 +254,59 @@ RESTRICTION = (
 INDIA_EXCLUSION = r"\b(?:except|excluding|outside|not (?:available |eligible )?(?:in|from))\s+india\b"
 LOCATION_PLACEHOLDER = r"(?:anywhere|global|unspecified|unknown|n/?a|tbd)?"
 AMBIGUOUS_REMOTE_REGION = r"(?:asia|south asia|apac|asia pacific)(?: only)?"
+
+_ROLE_RE = {name: re.compile(pattern, re.I) for name, pattern in ROLE_PATTERNS.items()}
+_URL_RE = re.compile(r"https?://\S+", re.I)
+_EXPLICIT_SOFTWARE_TITLE_RE = re.compile(
+    r"\b(?:full[\s-]*stack|front[\s-]*end|back[\s-]*end|frontend|backend|web\s+dev\w*|mobile|"
+    r"ios|android|wordpress|shopify|webflow|woocommerce|devops|sre|qa\b|sdet|blockchain|web3|"
+    r"react|next\.?js|vue|angular|node\.?js|django|flask|fastapi|laravel|php|ruby|rails|flutter)\b",
+    re.I,
+)
+_DESC_SPECIALIZED_RE = {
+    "cybersecurity": re.compile(
+        r"\b(?:(?:application|cloud|information|product|offensive|network)\s+security|"
+        r"security\s+(?:engineer\w*|analyst|consultant|research\w*|intern\w*|apprentice\w*|operations)|"
+        r"cyber[\s-]*security\s+(?:intern\w*|engineer\w*|analyst|research\w*|operations|specialist|consultant|role|position|team)|"
+        r"appsec|infosec|devsecops|secops|red[\s-]*team\w*|blue[\s-]*team\w*|"
+        r"detection\s+engineer\w*|vulnerability\s+research\w*|penetration\s+test\w*|"
+        r"threat\s+(?:intelligence|research\w*|detection|hunting)|incident\s+response|"
+        r"malware\s+analysis|soc\s+(?:analyst|intern))\b",
+        re.I,
+    ),
+    "machine-learning": re.compile(
+        r"\b(?:machine\s+learning|deep\s+learning|computer\s+vision|natural\s+language\s+processing|"
+        r"reinforcement\s+learning|neural\s+networks?|foundation\s+models?|mlops|"
+        r"model\s+(?:evaluation|training)|fine[\s-]?tun(?:e|ing)\s+(?:llms?|models?)|"
+        r"llm\s+(?:evaluation|training|inference|fine[\s-]?tuning)|"
+        r"(?:build|develop|design|maintain|train|deploy)(?:ing)?\s+(?:our\s+|and\s+\w+\s+){0,3}(?:ai\s+agents?|llm|ml\s+models?)|"
+        r"(?:ai|ml)\s+(?:research|engineer\w*|scientist|models?|pipelines?|inference)|"
+        r"data\s+scien(?:ce|tist)\s+(?:intern|role|position|models?|pipelines?))\b",
+        re.I,
+    ),
+}
+_EMPLOYMENT_RE = {name: re.compile(pattern, re.I) for name, pattern in EMPLOYMENT_PATTERNS.items()}
+_WORLD_RE = re.compile(WORLD)
+_INDIA_RE = re.compile(INDIA)
+_BENGALURU_RE = re.compile(BENGALURU)
+_MODE_RE = re.compile(MODE)
+_PHYSICAL_RE = re.compile(PHYSICAL)
+_RESTRICTION_RE = re.compile(RESTRICTION)
+_INDIA_EXCLUSION_RE = re.compile(INDIA_EXCLUSION)
+_LOCATION_PLACEHOLDER_RE = re.compile(LOCATION_PLACEHOLDER)
+_AMBIGUOUS_REMOTE_REGION_RE = re.compile(AMBIGUOUS_REMOTE_REGION)
+_WORLD_OR_INDIA_RE = re.compile(f"{INDIA}|{WORLD}|anywhere in the world")
+_WORLD_ONLY_RE = re.compile(r"(?:anywhere|the world|worldwide)")
+_WORLDWIDE_LABEL_RE = re.compile(r"(?:world\s?wide|anywhere in the world)(?: anywhere)?")
+_NON_WORD_RE = re.compile(r"[\W_]+")
+_OFFICE_DAYS_RE = re.compile(r"\b(?:in-office days|days? (?:per week )?(?:in|at) (?:the |our )?office)\b")
+_HYBRID_LABEL_RE = re.compile(r"\bhybrid\b")
+_HYBRID_DESC_RE = re.compile(r"\bhybrid (?:role|position|work model|work arrangement|work schedule|working model)\b")
+_REMOTE_LABEL_RE = re.compile(r"\b(?:remote|virtual|distributed)\b")
+_REMOTE_DESC_RE = re.compile(
+    r"\b(?:work (?:fully )?remotely|(?:fully remote|remote-first) (?:role|position|team)|"
+    r"(?:remote work|remote role|remote position) (?:from|in|within))\b"
+)
 
 
 class _DescriptionParser(HTMLParser):
@@ -352,17 +416,43 @@ def _bounded_int(config, key, default, maximum):
     return value
 
 
+def _decompress_bounded(data, encoding, max_bytes):
+    if encoding == "gzip":
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    elif encoding == "deflate":
+        decompressor = zlib.decompressobj()
+    else:
+        return data
+    out = decompressor.decompress(data, max_bytes + 1)
+    if len(out) > max_bytes or decompressor.unconsumed_tail:
+        raise ValueError(f"Feed response exceeds {max_bytes} bytes")
+    tail = decompressor.flush(max_bytes + 1 - len(out))
+    out += tail
+    if len(out) > max_bytes:
+        raise ValueError(f"Feed response exceeds {max_bytes} bytes")
+    return out
+
+
 def _read(url, timeout, max_bytes, *, user_agent=None):
     if not _http_url(url):
         raise ValueError(f"Invalid HTTP(S) feed URL: {url!r}")
     request = Request(url, headers={
         "User-Agent": user_agent or "InternshipFinder/2.0 (Mozilla/5.0 compatible)",
         "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/html, */*",
+        "Accept-Encoding": "gzip, deflate",
     })
     with urlopen(request, timeout=timeout) as response:
+        encoding = ""
+        headers = getattr(response, "headers", None)
+        if headers is not None and hasattr(headers, "get"):
+            encoding = (headers.get("Content-Encoding") or "").strip().lower()
         body = response.read(max_bytes + 1)
     if len(body) > max_bytes:
         raise ValueError(f"Feed response exceeds {max_bytes} bytes")
+    if encoding in {"gzip", "deflate"}:
+        body = _decompress_bounded(body, encoding, max_bytes)
+    elif body[:2] == b"\x1f\x8b":
+        body = _decompress_bounded(body, "gzip", max_bytes)
     return body
 
 
@@ -941,6 +1031,8 @@ def _parse_hn_comment(row):
         return None
     if re.search(r"\b(?:position\s+(?:has\s+been\s+)?filled|seeking\s+work)\b", text[:160], re.I):
         return None
+    if is_non_listing_text("", text):
+        return None
     if mode == "freelancer" and not re.search(r"\bseeking\s+freelancer\b", text[:160], re.I):
         return None
     lines = [line.strip() for line in text.splitlines() if line.strip()]
@@ -1014,6 +1106,8 @@ def _parse_reddit_post(row, source):
         return None
     if REDDIT_FOR_HIRE_RE.search(flair) or REDDIT_FOR_HIRE_RE.search(title):
         return None
+    if is_non_listing_text(title, selftext, flair):
+        return None
     if title.rstrip().endswith("?") and not re.search(r"\[\s*hiring\s*\]", title, re.I):
         return None
     has_hiring_flair = bool(re.search(r"\bhiring\b", flair, re.I) and not re.search(r"\bfor\s*hire\b", flair, re.I))
@@ -1080,7 +1174,7 @@ def _parse_mastodon_post(row, source):
     url = _text(row.get("url"))
     if not text or not _http_url(url):
         return None
-    if MASTODON_SEEKER_RE.search(text) or not MASTODON_HIRING_RE.search(text):
+    if MASTODON_SEEKER_RE.search(text) or is_non_listing_text("", text) or not MASTODON_HIRING_RE.search(text):
         return None
     lines = [line.strip() for line in text.splitlines() if line.strip()]
     if not lines:
@@ -1185,7 +1279,7 @@ def _provider_fields(row, provider, source=None):
         desc = _plain(row.get("description_plain") or row.get("description"))
         if not re.search(r"\b(?:hiring|job|intern(?:ship)?|freelance|contract|seeking|engineer|developer|programmer)\b", f"{title}\n{desc}", re.I):
             return {}
-        if re.search(r"\bjob\s+search\s+cli\b", title, re.I):
+        if re.search(r"\bjob\s+search\s+cli\b", title, re.I) or is_non_listing_text(title, desc):
             return {}
         url = _text(row.get("url")) or _text(row.get("short_id_url"))
         author = _text(row.get("submitter_user"))
@@ -1420,46 +1514,36 @@ def _eligibility(location, workplace, title, description, explicit, country):
         value.lower() for value in (location, workplace, title, description)
     )
     labels = f"{location} {workplace} {title}"
-    if explicit == "restricted" or re.search(INDIA_EXCLUSION, f"{labels}\n{description}"):
+    if explicit == "restricted" or _INDIA_EXCLUSION_RE.search(f"{labels}\n{description}"):
         return "restricted"
-    limits = re.findall(RESTRICTION, f"{location}\n{description}")
-    if any(not re.search(f"{INDIA}|{WORLD}|anywhere in the world", limit)
-           and not re.fullmatch(r"(?:anywhere|the world|worldwide)", limit.strip()) for limit in limits):
+    limits = _RESTRICTION_RE.findall(f"{location}\n{description}")
+    if any(not _WORLD_OR_INDIA_RE.search(limit)
+           and not _WORLD_ONLY_RE.fullmatch(limit.strip()) for limit in limits):
         return "restricted"
-    office_days = re.search(
-        r"\b(?:in-office days|days? (?:per week )?(?:in|at) (?:the |our )?office)\b", description
-    )
-    if re.search(r"\bhybrid\b", labels) or office_days or re.search(
-        r"\bhybrid (?:role|position|work model|work arrangement|work schedule|working model)\b", description
-    ):
-        if re.search(BENGALURU, location) or explicit == "bengaluru-hybrid" or (
-            office_days and re.search(BENGALURU, description[office_days.start():office_days.end() + 60])
+    office_days = _OFFICE_DAYS_RE.search(description)
+    if _HYBRID_LABEL_RE.search(labels) or office_days or _HYBRID_DESC_RE.search(description):
+        if _BENGALURU_RE.search(location) or explicit == "bengaluru-hybrid" or (
+            office_days and _BENGALURU_RE.search(description[office_days.start():office_days.end() + 60])
         ):
             return "bengaluru-hybrid"
         return "restricted" if location else "uncertain"
-    if re.search(PHYSICAL, labels):
-        return "india-onsite" if (re.search(INDIA, location) or country.upper() == "IN") else "restricted"
-    remote = re.search(r"\b(?:remote|virtual|distributed)\b", labels) or re.search(
-        r"\b(?:work (?:fully )?remotely|(?:fully remote|remote-first) (?:role|position|team)|"
-        r"(?:remote work|remote role|remote position) (?:from|in|within))\b", description,
-    )
+    if _PHYSICAL_RE.search(labels):
+        return "india-onsite" if (_INDIA_RE.search(location) or country.upper() == "IN") else "restricted"
+    remote = _REMOTE_LABEL_RE.search(labels) or _REMOTE_DESC_RE.search(description)
     if explicit == "india" or (remote and (
-        re.search(INDIA, location) or any(re.search(INDIA, limit) for limit in limits) or country.upper() == "IN"
+        _INDIA_RE.search(location) or any(_INDIA_RE.search(limit) for limit in limits) or country.upper() == "IN"
     )):
         return "india"
-    if not remote and (re.search(INDIA, location) or country.upper() == "IN"):
+    if not remote and (_INDIA_RE.search(location) or country.upper() == "IN"):
         return "india-onsite"
 
-    region = re.sub(MODE, "", location)
-    region = re.sub(r"[\W_]+", " ", region).strip()
-    worldwide_label = re.fullmatch(
-        r"(?:world\s?wide|anywhere in the world)(?: anywhere)?", region
-    )
-    if remote and re.fullmatch(AMBIGUOUS_REMOTE_REGION, region):
+    region = _NON_WORD_RE.sub(" ", _MODE_RE.sub("", location)).strip()
+    worldwide_label = _WORLDWIDE_LABEL_RE.fullmatch(region)
+    if remote and _AMBIGUOUS_REMOTE_REGION_RE.fullmatch(region):
         return "uncertain"
-    if region and not worldwide_label and not re.fullmatch(LOCATION_PLACEHOLDER, region):
+    if region and not worldwide_label and not _LOCATION_PLACEHOLDER_RE.fullmatch(region):
         return "restricted"
-    if worldwide_label or explicit == "worldwide" or re.search(WORLD, description):
+    if worldwide_label or explicit == "worldwide" or _WORLD_RE.search(description):
         return "worldwide"
     if country:
         return "india" if country.upper() == "IN" and remote else "restricted"
@@ -1471,20 +1555,26 @@ def _eligibility(location, workplace, title, description, explicit, country):
 def _classify_category(title, description, provider):
     if NON_TECH_TITLE.search(title):
         return ""
-    # Check specialized AI/ML and cybersecurity tracks first so existing role taxonomy stays sharp.
+    # Check explicit AI/ML and cybersecurity titles first so role taxonomy stays sharp.
     specialized = ("cybersecurity", "machine-learning")
-    specialized_evidence = f"{title} {description}" if (
-        GENERIC_INTERN_TITLE.search(title) or provider in SOCIAL_AND_FREELANCE_PROVIDERS
-    ) else title
     for name in specialized:
-        if re.search(ROLE_PATTERNS[name], specialized_evidence, re.I):
+        if _ROLE_RE[name].search(title):
             return name
+    allow_desc_specialized = (
+        (GENERIC_INTERN_TITLE.search(title) or provider in SOCIAL_AND_FREELANCE_PROVIDERS)
+        and not _EXPLICIT_SOFTWARE_TITLE_RE.search(title)
+    )
+    if allow_desc_specialized and description:
+        clean_desc = _URL_RE.sub(" ", description)
+        for name in specialized:
+            if _DESC_SPECIALIZED_RE[name].search(clean_desc):
+                return name
     software_evidence = (
         f"{title} {description}"
         if (provider in SOCIAL_AND_FREELANCE_PROVIDERS or provider == "internshala" or GENERIC_INTERN_TITLE.search(title))
         else title
     )
-    if re.search(ROLE_PATTERNS["software"], software_evidence, re.I):
+    if _ROLE_RE["software"].search(software_evidence):
         return "software"
     return ""
 
@@ -1510,7 +1600,7 @@ def _normalize(row, source, provider):
     if apply_url_field and _is_blocked_platform(apply_url_field):
         return None
     description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
-    if _is_low_quality(title, company, description):
+    if _is_low_quality(title, company, description) or is_non_listing_text(title, description):
         return None
     category = _classify_category(title, description, provider)
     if not category:
@@ -1522,8 +1612,7 @@ def _normalize(row, source, provider):
         else f"{title} {employment_text}"
     )
     employment = next(
-        (name for name, pattern in EMPLOYMENT_PATTERNS.items()
-         if re.search(pattern, employment_evidence, re.I)),
+        (name for name, pattern in _EMPLOYMENT_RE.items() if pattern.search(employment_evidence)),
         "unspecified",
     )
     if provider in ATS_PROVIDERS and category == "software" and employment not in {
@@ -1531,11 +1620,12 @@ def _normalize(row, source, provider):
     } and not source.get("include_software_fulltime"):
         return None
     locations = [_location(fields.get("location")), *map(_location, _array(fields.get("locations")))]
-    location = "; ".join(dict.fromkeys(filter(None, locations)))
+    raw_location = "; ".join(dict.fromkeys(filter(None, locations)))
     eligibility = _eligibility(
-        location, _text(fields.get("workplace")), "" if provider == "unstop" else title, description,
+        raw_location, _text(fields.get("workplace")), "" if provider == "unstop" else title, description,
         _text(fields.get("eligibility")), _text(fields.get("country")),
     )
+    location = compact_location(raw_location, eligibility=eligibility)
     job = {
         "url": url,
         "title": title,

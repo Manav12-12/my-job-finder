@@ -64,6 +64,9 @@ class Store:
         self._connection = sqlite3.connect(path)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
+        self._connection.execute("PRAGMA busy_timeout = 5000")
+        self._connection.execute("PRAGMA journal_mode = WAL")
+        self._connection.execute("PRAGMA synchronous = NORMAL")
         try:
             with self._connection as connection:
                 connection.executescript(f"BEGIN IMMEDIATE;\n{_SCHEMA}")
@@ -79,6 +82,15 @@ class Store:
         except Exception:
             self._connection.close()
             raise
+
+    def close(self) -> None:
+        self._connection.close()
+
+    def __enter__(self) -> "Store":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
     def refresh(self, source: str, jobs: Iterable[Mapping[str, object]]) -> None:
         """Commit a successful snapshot, retaining listings absent from it as stale."""

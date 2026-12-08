@@ -12,7 +12,9 @@ from urllib.parse import urlsplit
 from .classify import (
     _normalize_utc,
     _publication_tier_asc,
+    compact_location,
     experience_level,
+    is_non_listing_post,
     is_remote_listing,
     pay_info,
 )
@@ -77,7 +79,44 @@ def _valid_http_url(value):
     return ""
 
 
-def serialize_job(job, now):
+_QUAL_HEADING_RE = re.compile(
+    r"^(?:required|requirements|minimum|must have|qualifications|preferred|desired|nice to have|skills)\b",
+    re.I,
+)
+
+
+def _compact_description(text, max_chars=2200):
+    """Trim excessively long boilerplate descriptions while preserving intro and qualifications."""
+    clean = str(text or "").strip()
+    if len(clean) <= max_chars:
+        return clean
+    lines = clean.splitlines()
+    intro = []
+    intro_len = 0
+    qual_start = None
+    for idx, line in enumerate(lines):
+        if qual_start is None and _QUAL_HEADING_RE.match(line.strip()):
+            qual_start = idx
+        if intro_len < 1200:
+            intro.append(line)
+            intro_len += len(line) + 1
+    if qual_start is not None and qual_start >= len(intro):
+        quals = []
+        quals_len = 0
+        for line in lines[qual_start:]:
+            if quals_len + len(line) + 1 > max_chars - intro_len - 40:
+                break
+            quals.append(line)
+            quals_len += len(line) + 1
+        if quals:
+            return "\n".join(intro) + "\n...\n" + "\n".join(quals) + "\n... (See full posting on source)"
+    cut = clean[:max_chars - 35].rsplit("\n", 1)[0]
+    if len(cut) < max_chars // 2:
+        cut = clean[:max_chars - 35].rsplit(" ", 1)[0]
+    return cut.rstrip() + "\n... (See full posting on source)"
+
+
+def serialize_job(job, now, *, compact=True):
     """Serialize a listing for static JSON with precomputed classification and zero private flags."""
     pub_date, pub_kind = publication(job)
     if pub_date is not None:
@@ -92,46 +131,58 @@ def serialize_job(job, now):
         pub_tz = False
         pub_ms = 0
 
-    return {
+    eligibility = str(job.get("eligibility") or "uncertain")
+    location = compact_location(job.get("location", ""), eligibility=eligibility)
+    raw_desc = str(job.get("description", ""))
+    description = _compact_description(raw_desc) if compact else raw_desc
+    apply_url = _valid_http_url(job.get("apply_url"))
+
+    record = {
         "url": job["url"],
-        "apply_url": _valid_http_url(job.get("apply_url")),
         "title": str(job.get("title", "Untitled listing")),
         "company": str(job.get("company", "")),
-        "location": str(job.get("location", "")),
-        "description": str(job.get("description", "")),
+        "description": description,
         "category": str(job.get("category", "")),
-        "eligibility": str(job.get("eligibility") or "uncertain"),
+        "eligibility": eligibility,
         "employment": str(job.get("employment") or "unspecified"),
         "employment_group": employment_group(job.get("employment")) or "job",
         "sources": [str(src) for src in job.get("sources", ()) if src],
-        "stale": bool(job.get("stale")),
         "state": listing_state(job, now),
         "experience": experience_level(job),
         "pay": pay_info(job),
         "is_remote": is_remote_listing(job),
-        "published_at": job.get("published_at"),
-        "source_updated_at": job.get("source_updated_at"),
-        "first_seen": job.get("first_seen"),
-        "expires_at": job.get("expires_at"),
-        "pub_iso": pub_iso,
-        "pub_tz": pub_tz,
         "pub_kind": pub_kind,
         "pub_tier": pub_tier,
         "pub_ms": pub_ms,
     }
+    if location:
+        record["location"] = location
+    if apply_url and apply_url != job["url"]:
+        record["apply_url"] = apply_url
+    if job.get("stale"):
+        record["stale"] = True
+    if pub_iso:
+        record["pub_iso"] = pub_iso
+        if not pub_tz:
+            record["pub_tz"] = False
+    if job.get("expires_at") is not None:
+        record["expires_at"] = job["expires_at"]
+    return record
 
 
 def _include_in_public_catalog(job, now):
     url = str(job.get("url", ""))
     if not _valid_http_url(url):
         return False
+    if job.get("stale"):
+        return False
+    if is_non_listing_post(job):
+        return False
     expiry = job.get("expires_at")
     if expiry is not None and expiry <= now:
         return False
     sources = job.get("sources", ())
-    if (job.get("stale") or expiry is None) and sources and all(
-        str(src).startswith("unstop:") for src in sources
-    ):
+    if expiry is None and sources and all(str(src).startswith("unstop:") for src in sources):
         return False
     return True
 
