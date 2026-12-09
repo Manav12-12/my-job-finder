@@ -5,11 +5,12 @@ Saved listings, application tracking, and resume data live outside the repositor
 
 ## Run locally
 
-Use Python 3.11 or later.
+Use Python 3.11 or later with `uv`.
 The application uses only the Python standard library.
 
 ```sh
-python -m internship_finder serve
+uv sync --locked
+uv run --locked internship-finder serve
 ```
 
 Open `http://127.0.0.1:8765` in your browser.
@@ -135,8 +136,8 @@ An onsite-only result stays out of the default views even if an internship feed 
 `source_concurrency` controls how many sources are fetched in parallel.
 The source health view reports failures per source and keeps the previous successful snapshot when a source fails.
 
-Run the source tests with `python -m unittest discover -s tests -v`.
-Run the protected acceptance tests with `python -m unittest discover -s qa -v`.
+Run the source tests with `uv run --locked python -m unittest discover -s tests -v`.
+Run the protected acceptance tests with `uv run --locked python -m unittest discover -s qa -v`.
 The workspace's desktop and mobile Chromium scenarios require Playwright, its Chromium browser, and a runtime that allows a local loopback server.
 
 ```sh

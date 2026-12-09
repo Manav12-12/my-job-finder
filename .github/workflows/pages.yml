@@ -27,10 +27,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+
+      - name: Sync locked environment
+        run: uv sync --locked --no-dev
 
       - name: Restore cached catalog snapshots
         uses: actions/cache@v4
@@ -47,7 +48,7 @@ jobs:
           mkdir -p "$STATE_DIR"
           chmod 700 "$STATE_DIR"
           find "$STATE_DIR" -maxdepth 1 -type f -exec chmod 600 {} +
-          python -m internship_finder \
+          uv run --locked --no-dev internship-finder \
             --data-dir "$STATE_DIR" \
             --config ./sources.json \
             export-static --refresh --output ./dist --repo "${{ github.repository }}"
