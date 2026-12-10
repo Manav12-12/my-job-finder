@@ -38,7 +38,7 @@ from .classify import (
 from .fit import assess
 from .paid_work import import_openings
 from .sources import fetch
-from .storage import Store
+from .storage import Store, dedupe_listings
 
 
 REFRESH_INTERVAL = 10 * 60 * 60
@@ -573,6 +573,7 @@ def _matches_search(job, groups, excluded):
 
 
 def catalog_section(jobs, resume, path, query, now):
+    jobs = dedupe_listings(jobs)
     if path != "/saved":
         jobs = [
             job for job in jobs

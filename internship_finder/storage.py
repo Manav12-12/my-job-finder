@@ -1,6 +1,8 @@
 """Persistent listing catalog and per-source refresh history."""
 
+from datetime import datetime, timezone
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -20,7 +22,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     details TEXT NOT NULL,
     applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1)),
     saved INTEGER NOT NULL DEFAULT 0 CHECK (saved IN (0, 1)),
-    first_seen TEXT NOT NULL
+    first_seen TEXT NOT NULL,
+    fingerprint TEXT
 );
 CREATE TABLE IF NOT EXISTS job_sources (
     source TEXT NOT NULL REFERENCES sources(source),
@@ -33,6 +36,19 @@ CREATE INDEX IF NOT EXISTS job_sources_by_url ON job_sources (url, source);
 
 _NOW = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
 _TRACKING_KEYS = {"fbclid", "gclid", "msclkid"}
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9+#]+")
+_REPOST_SUFFIX_RE = re.compile(
+    r"(?:\s*[\(\[\-:]\s*|\s+)(?:repost(?:ed)?|copy|duplicate|updated|new)\s*[\)\]]?\s*$",
+    re.I,
+)
+_COMPANY_SUFFIX_RE = re.compile(
+    r"(?:\s+(?:inc|llc|ltd|corp|corporation|co|gmbh|pvt|private|limited))+$",
+    re.I,
+)
+_GENERIC_APPLY_PATH_RE = re.compile(
+    r"^/(?:careers?|jobs?|apply|openings?|positions?|internships?)?$",
+    re.I,
+)
 
 
 def _canonical_url(url: str) -> str:
@@ -57,8 +73,190 @@ def _canonical_url(url: str) -> str:
     return urlunsplit((scheme, netloc, parts.path.rstrip("/") or "/", urlencode(query), ""))
 
 
+def _optional_specific_apply_url(value: object) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        canonical = _canonical_url(value)
+    except ValueError:
+        return None
+    parts = urlsplit(canonical)
+    if not parts.query and _GENERIC_APPLY_PATH_RE.fullmatch(parts.path or "/"):
+        return None
+    return canonical
+
+
+def _normalize_text(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return _NON_ALNUM_RE.sub(" ", value.casefold()).strip()
+
+
+def listing_fingerprint(details: Mapping[str, object]) -> str | None:
+    """Return a normalized (company, title) identity key when both fields are present."""
+    company = _normalize_text(details.get("company"))
+    raw_title = details.get("title")
+    if isinstance(raw_title, str):
+        raw_title = _REPOST_SUFFIX_RE.sub("", raw_title.strip())
+    title = _normalize_text(raw_title)
+    if not company or not title:
+        return None
+    stripped_company = _COMPANY_SUFFIX_RE.sub("", company).strip()
+    if stripped_company:
+        company = stripped_company
+    return f"{company}|{title}"
+
+
+def _parse_iso_utc(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except (ValueError, OverflowError):
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def _earliest_timestamp(
+    existing: object,
+    incoming: object,
+    *,
+    ceiling: object = None,
+) -> str | None:
+    existing_dt = _parse_iso_utc(existing)
+    incoming_dt = _parse_iso_utc(incoming)
+    ceiling_dt = _parse_iso_utc(ceiling)
+    if existing_dt is not None and incoming_dt is not None:
+        return str(incoming) if incoming_dt < existing_dt else str(existing)
+    if existing_dt is not None:
+        return str(existing)
+    if incoming_dt is not None:
+        if ceiling_dt is not None and incoming_dt > ceiling_dt:
+            return None
+        return str(incoming)
+    return str(existing) if isinstance(existing, str) and existing else None
+
+
+def _listing_sort_timestamp(details: Mapping[str, object], first_seen: object = None) -> tuple[int, str]:
+    for key in ("published_at", "source_updated_at"):
+        dt = _parse_iso_utc(details.get(key))
+        if dt is not None:
+            return (0, dt.isoformat())
+    fs = _parse_iso_utc(first_seen)
+    if fs is not None:
+        return (1, fs.isoformat())
+    return (2, "")
+
+
+def _merge_details(
+    existing: Mapping[str, object],
+    incoming: Mapping[str, object],
+    *,
+    same_url: bool,
+    first_seen: object = None,
+) -> dict[str, object]:
+    """Merge refreshed details into an existing listing without advancing its publication date."""
+    if same_url:
+        merged = dict(incoming)
+    else:
+        merged = dict(existing)
+        for key, value in incoming.items():
+            if key in {"published_at", "source_updated_at"}:
+                continue
+            current = merged.get(key)
+            if current in (None, "", [], {}):
+                if value not in (None, "", [], {}):
+                    merged[key] = value
+            elif key == "description" and isinstance(value, str) and isinstance(current, str):
+                if len(value.strip()) > len(current.strip()):
+                    merged[key] = value
+            elif key == "expires_at" and isinstance(value, (int, float)) and isinstance(current, (int, float)):
+                if value > current:
+                    merged[key] = value
+
+    for ts_key in ("published_at", "source_updated_at"):
+        chosen = _earliest_timestamp(
+            existing.get(ts_key),
+            incoming.get(ts_key),
+            ceiling=first_seen,
+        )
+        if chosen is not None:
+            merged[ts_key] = chosen
+        else:
+            merged.pop(ts_key, None)
+
+    return merged
+
+
+def dedupe_listings(jobs: Iterable[Mapping[str, object]]) -> list[dict]:
+    """Collapse duplicate listings by canonical URL, specific apply_url, or (company, title) fingerprint."""
+    ordered = sorted(
+        (dict(job) for job in jobs),
+        key=lambda job: (_listing_sort_timestamp(job, job.get("first_seen")), str(job.get("url", ""))),
+    )
+    merged_list: list[dict] = []
+    by_url: dict[str, int] = {}
+    by_apply: dict[str, int] = {}
+    by_fp: dict[str, int] = {}
+
+    for job in ordered:
+        raw_url = str(job.get("url", ""))
+        try:
+            canon_url = _canonical_url(raw_url)
+        except ValueError:
+            canon_url = raw_url
+        apply_url = _optional_specific_apply_url(job.get("apply_url"))
+        fp = listing_fingerprint(job)
+
+        idx = by_url.get(canon_url)
+        if idx is None and apply_url:
+            idx = by_apply.get(apply_url)
+        if idx is None and apply_url:
+            idx = by_url.get(apply_url)
+        if idx is None and canon_url in by_apply:
+            idx = by_apply[canon_url]
+        if idx is None and fp:
+            idx = by_fp.get(fp)
+
+        if idx is None:
+            item = dict(job)
+            item["sources"] = sorted({str(s) for s in job.get("sources", ()) if s})
+            idx = len(merged_list)
+            merged_list.append(item)
+            by_url[canon_url] = idx
+            if apply_url:
+                by_apply[apply_url] = idx
+            if fp:
+                by_fp[fp] = idx
+            continue
+
+        existing = merged_list[idx]
+        first_seen = _earliest_timestamp(existing.get("first_seen"), job.get("first_seen"))
+        updated = _merge_details(existing, job, same_url=False, first_seen=first_seen)
+        updated["url"] = existing["url"]
+        if first_seen is not None:
+            updated["first_seen"] = first_seen
+        updated["applied"] = bool(existing.get("applied") or job.get("applied"))
+        updated["saved"] = bool(existing.get("saved") or job.get("saved"))
+        updated["stale"] = bool(existing.get("stale", False) and job.get("stale", False))
+        updated["sources"] = sorted(
+            {str(s) for s in existing.get("sources", ()) if s}
+            | {str(s) for s in job.get("sources", ()) if s}
+        )
+        merged_list[idx] = updated
+        by_url[canon_url] = idx
+        if apply_url:
+            by_apply[apply_url] = idx
+        if fp:
+            by_fp[fp] = idx
+
+    return merged_list
+
+
 class Store:
-    """Store jobs by canonical URL and track freshness separately for each source."""
+    """Store jobs by canonical URL and deduplicate reposts across refreshes and sources."""
 
     def __init__(self, path: str | Path) -> None:
         self._connection = sqlite3.connect(path)
@@ -79,9 +277,117 @@ class Store:
                 if "first_seen" not in columns:
                     connection.execute("ALTER TABLE jobs ADD COLUMN first_seen TEXT")
                     connection.execute(f"UPDATE jobs SET first_seen = {_NOW}")
+                if "fingerprint" not in columns:
+                    connection.execute("ALTER TABLE jobs ADD COLUMN fingerprint TEXT")
+                connection.execute(
+                    "CREATE INDEX IF NOT EXISTS jobs_by_fingerprint "
+                    "ON jobs (fingerprint) WHERE fingerprint IS NOT NULL"
+                )
+                self._backfill_and_consolidate(connection)
         except Exception:
             self._connection.close()
             raise
+
+    @staticmethod
+    def _backfill_and_consolidate(connection: sqlite3.Connection) -> None:
+        rows = connection.execute(
+            "SELECT url, details, applied, saved, first_seen, fingerprint "
+            "FROM jobs ORDER BY first_seen ASC, url ASC"
+        ).fetchall()
+        updates: list[tuple[str | None, str]] = []
+        by_fp: dict[str, dict] = {}
+        by_apply: dict[str, dict] = {}
+        by_url: dict[str, dict] = {}
+        merges: list[tuple[str, str, dict]] = []
+
+        for row in rows:
+            details = json.loads(row["details"])
+            fp = row["fingerprint"]
+            computed_fp = listing_fingerprint(details)
+            if fp != computed_fp:
+                updates.append((computed_fp, row["url"]))
+                fp = computed_fp
+            apply_url = _optional_specific_apply_url(details.get("apply_url"))
+            record = {
+                "url": row["url"],
+                "details": details,
+                "applied": int(row["applied"]),
+                "saved": int(row["saved"]),
+                "first_seen": row["first_seen"],
+                "fingerprint": fp,
+                "apply_url": apply_url,
+            }
+            target = None
+            if apply_url and apply_url in by_apply:
+                target = by_apply[apply_url]
+            elif apply_url and apply_url in by_url:
+                target = by_url[apply_url]
+            elif row["url"] in by_apply:
+                target = by_apply[row["url"]]
+            elif fp and fp in by_fp:
+                target = by_fp[fp]
+
+            if target is None:
+                by_url[row["url"]] = record
+                if fp:
+                    by_fp[fp] = record
+                if apply_url:
+                    by_apply[apply_url] = record
+            else:
+                merges.append((target["url"], row["url"], record))
+                target["details"] = _merge_details(
+                    target["details"],
+                    details,
+                    same_url=False,
+                    first_seen=target["first_seen"],
+                )
+                target["applied"] = int(bool(target["applied"] or record["applied"]))
+                target["saved"] = int(bool(target["saved"] or record["saved"]))
+                earliest_fs = _earliest_timestamp(target["first_seen"], record["first_seen"])
+                if earliest_fs:
+                    target["first_seen"] = earliest_fs
+                if apply_url:
+                    by_apply[apply_url] = target
+
+        if updates:
+            connection.executemany("UPDATE jobs SET fingerprint = ? WHERE url = ?", updates)
+
+        if merges:
+            updated_targets: set[str] = set()
+            for target_url, dup_url, _ in merges:
+                updated_targets.add(target_url)
+                dup_sources = connection.execute(
+                    "SELECT source, stale FROM job_sources WHERE url = ?",
+                    (dup_url,),
+                ).fetchall()
+                for src_row in dup_sources:
+                    connection.execute(
+                        """
+                        INSERT INTO job_sources (source, url, stale) VALUES (?, ?, ?)
+                        ON CONFLICT (source, url) DO UPDATE SET
+                            stale = MIN(job_sources.stale, excluded.stale)
+                        """,
+                        (src_row["source"], target_url, src_row["stale"]),
+                    )
+                connection.execute("DELETE FROM job_sources WHERE url = ?", (dup_url,))
+                connection.execute("DELETE FROM jobs WHERE url = ?", (dup_url,))
+            for target_url in updated_targets:
+                target = by_url[target_url]
+                connection.execute(
+                    """
+                    UPDATE jobs
+                    SET details = ?, applied = ?, saved = ?, first_seen = ?, fingerprint = ?
+                    WHERE url = ?
+                    """,
+                    (
+                        json.dumps(target["details"]),
+                        target["applied"],
+                        target["saved"],
+                        target["first_seen"],
+                        listing_fingerprint(target["details"]),
+                        target_url,
+                    ),
+                )
 
     def close(self) -> None:
         self._connection.close()
@@ -93,14 +399,17 @@ class Store:
         self.close()
 
     def refresh(self, source: str, jobs: Iterable[Mapping[str, object]]) -> None:
-        """Commit a successful snapshot, retaining listings absent from it as stale."""
-        listings = {}
+        """Commit a successful snapshot, deduplicating reposts and preserving first-seen timestamps."""
+        incoming_items: list[tuple[str, dict[str, object]]] = []
         for job in jobs:
             details = dict(job)
             url = details.pop("url")
             if not isinstance(url, str):
                 raise TypeError("Listing URL must be a string")
-            listings[_canonical_url(url)] = json.dumps(details)
+            incoming_items.append((_canonical_url(url), details))
+
+        # Process earliest-dated items first so within-snapshot reposts collapse onto the original posting.
+        incoming_items.sort(key=lambda item: (_listing_sort_timestamp(item[1]), item[0]))
 
         with self._connection as connection:
             connection.execute(
@@ -116,20 +425,104 @@ class Store:
                 (source,),
             )
             connection.execute("UPDATE job_sources SET stale = 1 WHERE source = ?", (source,))
-            connection.executemany(
-                f"""
-                INSERT INTO jobs (url, details, first_seen) VALUES (?, ?, {_NOW})
-                ON CONFLICT (url) DO UPDATE SET details = excluded.details
-                """,
-                listings.items(),
-            )
-            connection.executemany(
-                """
-                INSERT INTO job_sources (source, url) VALUES (?, ?)
-                ON CONFLICT (source, url) DO UPDATE SET stale = 0
-                """,
-                ((source, url) for url in listings),
-            )
+
+            existing_by_url: dict[str, dict] = {}
+            existing_by_fp: dict[str, str] = {}
+            existing_by_apply: dict[str, str] = {}
+            for row in connection.execute(
+                "SELECT url, details, first_seen, fingerprint FROM jobs ORDER BY first_seen ASC, url ASC"
+            ):
+                details = json.loads(row["details"])
+                fp = row["fingerprint"] or listing_fingerprint(details)
+                apply_url = _optional_specific_apply_url(details.get("apply_url"))
+                existing_by_url[row["url"]] = {
+                    "details": details,
+                    "first_seen": row["first_seen"],
+                    "fingerprint": fp,
+                }
+                if fp and fp not in existing_by_fp:
+                    existing_by_fp[fp] = row["url"]
+                if apply_url and apply_url not in existing_by_apply:
+                    existing_by_apply[apply_url] = row["url"]
+
+            active_urls: set[str] = set()
+            to_insert: dict[str, tuple[dict[str, object], str | None]] = {}
+            to_update: dict[str, tuple[dict[str, object], str | None]] = {}
+
+            for canon_url, details in incoming_items:
+                fp = listing_fingerprint(details)
+                apply_url = _optional_specific_apply_url(details.get("apply_url"))
+
+                matched_url: str | None = None
+                if canon_url in existing_by_url:
+                    matched_url = canon_url
+                elif apply_url and apply_url in existing_by_apply:
+                    matched_url = existing_by_apply[apply_url]
+                elif apply_url and apply_url in existing_by_url:
+                    matched_url = apply_url
+                elif canon_url in existing_by_apply:
+                    matched_url = existing_by_apply[canon_url]
+                elif fp and fp in existing_by_fp:
+                    matched_url = existing_by_fp[fp]
+
+                if matched_url is not None:
+                    existing = existing_by_url[matched_url]
+                    merged = _merge_details(
+                        existing["details"],
+                        details,
+                        same_url=(matched_url == canon_url),
+                        first_seen=existing["first_seen"],
+                    )
+                    merged_fp = listing_fingerprint(merged) or existing["fingerprint"] or fp
+                    existing["details"] = merged
+                    existing["fingerprint"] = merged_fp
+                    if merged_fp and merged_fp not in existing_by_fp:
+                        existing_by_fp[merged_fp] = matched_url
+                    merged_apply = _optional_specific_apply_url(merged.get("apply_url"))
+                    if merged_apply and merged_apply not in existing_by_apply:
+                        existing_by_apply[merged_apply] = matched_url
+                    if matched_url in to_insert:
+                        to_insert[matched_url] = (merged, merged_fp)
+                    else:
+                        to_update[matched_url] = (merged, merged_fp)
+                    active_urls.add(matched_url)
+                else:
+                    existing_by_url[canon_url] = {
+                        "details": details,
+                        "first_seen": None,
+                        "fingerprint": fp,
+                    }
+                    if fp:
+                        existing_by_fp[fp] = canon_url
+                    if apply_url:
+                        existing_by_apply[apply_url] = canon_url
+                    to_insert[canon_url] = (details, fp)
+                    active_urls.add(canon_url)
+
+            if to_insert:
+                connection.executemany(
+                    f"""
+                    INSERT INTO jobs (url, details, first_seen, fingerprint)
+                    VALUES (?, ?, {_NOW}, ?)
+                    ON CONFLICT (url) DO UPDATE SET
+                        details = excluded.details,
+                        fingerprint = excluded.fingerprint
+                    """,
+                    ((url, json.dumps(det), fp) for url, (det, fp) in to_insert.items()),
+                )
+            if to_update:
+                connection.executemany(
+                    "UPDATE jobs SET details = ?, fingerprint = ? WHERE url = ?",
+                    ((json.dumps(det), fp, url) for url, (det, fp) in to_update.items()),
+                )
+            if active_urls:
+                connection.executemany(
+                    """
+                    INSERT INTO job_sources (source, url) VALUES (?, ?)
+                    ON CONFLICT (source, url) DO UPDATE SET stale = 0
+                    """,
+                    ((source, url) for url in sorted(active_urls)),
+                )
 
     def jobs(self) -> list[dict]:
         """Return all known listings with provenance and aggregate freshness."""

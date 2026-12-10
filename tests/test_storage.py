@@ -151,3 +151,145 @@ class StorageTests(unittest.TestCase):
             self.assertEqual(store.saved_jobs(), [])
             self.assertTrue(store.jobs()[0]["applied"])
             self.assertFalse(store.jobs()[0]["saved"])
+
+    def test_deduplicates_reposts_and_preserves_earliest_timestamp_for_latest_sort(self):
+        with self.open_store() as store:
+            with patch("internship_finder.storage._NOW", "'2026-12-01T08:00:00.000Z'"):
+                store.refresh("source_a", [{
+                    "url": "https://board-a.example/jobs/101",
+                    "title": "ML Research Intern",
+                    "company": "Acme Inc.",
+                    "published_at": "2026-12-01T07:00:00Z",
+                    "description": "Short description.",
+                }])
+            store.set_saved("https://board-a.example/jobs/101", True)
+
+            # Repost on a new URL with bumped published_at and "(Repost)" suffix + a genuinely newer job
+            with patch("internship_finder.storage._NOW", "'2026-12-10T09:00:00.000Z'"):
+                store.refresh("source_b", [
+                    {
+                        "url": "https://board-b.example/jobs/999",
+                        "title": "ML Research Intern (Repost)",
+                        "company": "Acme",
+                        "published_at": "2026-12-10T08:30:00Z",
+                        "description": "Much longer description with full requirements and details.",
+                        "location": "Remote",
+                    },
+                    {
+                        "url": "https://board-b.example/jobs/1000",
+                        "title": "Security Engineer Intern",
+                        "company": "Beta Labs",
+                        "published_at": "2026-12-09T12:00:00Z",
+                    },
+                ])
+
+            jobs = {job["title"]: job for job in store.jobs()}
+            self.assertEqual(len(jobs), 2)
+            acme = jobs["ML Research Intern"]
+            self.assertEqual(acme["url"], "https://board-a.example/jobs/101")
+            self.assertEqual(acme["sources"], ["source_a", "source_b"])
+            self.assertEqual(acme["published_at"], "2026-12-01T07:00:00Z")
+            self.assertEqual(acme["first_seen"], "2026-12-01T08:00:00.000Z")
+            self.assertTrue(acme["saved"])
+            self.assertEqual(acme["location"], "Remote")
+            self.assertIn("Much longer description", acme["description"])
+            self.assertEqual(store.current_catalog_counts()["multiple_sources"], 1)
+
+    def test_same_url_reseen_with_bumped_timestamp_never_advances_latest_date(self):
+        with self.open_store() as store:
+            with patch("internship_finder.storage._NOW", "'2026-12-01T08:00:00.000Z'"):
+                store.refresh("board", [
+                    {
+                        "url": "https://board.example/jobs/1",
+                        "title": "AI Engineer",
+                        "company": "Alpha",
+                        "published_at": "2026-12-01T07:00:00Z",
+                    },
+                    {
+                        "url": "https://board.example/jobs/2",
+                        "title": "Undated Role",
+                        "company": "Gamma",
+                    },
+                ])
+
+            with patch("internship_finder.storage._NOW", "'2026-12-10T08:00:00.000Z'"):
+                store.refresh("board", [
+                    {
+                        "url": "https://board.example/jobs/1",
+                        "title": "AI Engineer",
+                        "company": "Alpha",
+                        "published_at": "2026-12-10T07:59:00Z",
+                    },
+                    {
+                        "url": "https://board.example/jobs/2",
+                        "title": "Undated Role",
+                        "company": "Gamma",
+                        "published_at": "2026-12-10T07:59:00Z",
+                    },
+                ])
+
+            by_url = {job["url"]: job for job in store.jobs()}
+            self.assertEqual(by_url["https://board.example/jobs/1"]["published_at"], "2026-12-01T07:00:00Z")
+            self.assertNotIn("published_at", by_url["https://board.example/jobs/2"])
+            self.assertEqual(by_url["https://board.example/jobs/2"]["first_seen"], "2026-12-01T08:00:00.000Z")
+
+    def test_deduplicates_same_specific_apply_url_and_legacy_db_duplicates(self):
+        with self.open_store() as store:
+            store.refresh("agg1", [{
+                "url": "https://agg1.example/post/1",
+                "apply_url": "https://boards.greenhouse.io/acme/jobs/777?utm_source=agg1",
+                "title": "Backend Intern",
+                "company": "Agg One",
+                "published_at": "2026-12-02T10:00:00Z",
+            }])
+            store.refresh("agg2", [{
+                "url": "https://agg2.example/post/2",
+                "apply_url": "https://boards.greenhouse.io/acme/jobs/777?utm_source=agg2",
+                "title": "Backend Engineering Intern",
+                "company": "Agg Two",
+                "published_at": "2026-12-08T10:00:00Z",
+            }])
+            jobs = store.jobs()
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["sources"], ["agg1", "agg2"])
+            self.assertEqual(jobs[0]["published_at"], "2026-12-02T10:00:00Z")
+
+        # Verify legacy database with pre-existing duplicate rows consolidates cleanly on open
+        legacy_path = self.path.with_name("legacy-dups.sqlite3")
+        with closing(sqlite3.connect(legacy_path)) as conn, conn:
+            conn.executescript("""
+                CREATE TABLE sources (
+                    source TEXT PRIMARY KEY, status TEXT NOT NULL, error TEXT,
+                    last_attempt TEXT NOT NULL, last_success TEXT
+                );
+                CREATE TABLE jobs (
+                    url TEXT PRIMARY KEY, details TEXT NOT NULL,
+                    applied INTEGER NOT NULL DEFAULT 0, saved INTEGER NOT NULL DEFAULT 0,
+                    first_seen TEXT NOT NULL
+                );
+                CREATE TABLE job_sources (
+                    source TEXT NOT NULL, url TEXT NOT NULL, stale INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (source, url)
+                );
+                INSERT INTO sources VALUES ('s1', 'ok', NULL, '2026-12-01', '2026-12-01');
+                INSERT INTO sources VALUES ('s2', 'ok', NULL, '2026-12-05', '2026-12-05');
+            """)
+            conn.execute(
+                "INSERT INTO jobs VALUES (?, ?, 0, 1, ?)",
+                ("https://mercor.example/1", json.dumps({"title": "AI Tutor", "company": "Mercor", "published_at": "2026-12-01T00:00:00Z"}), "2026-12-01T00:00:00Z"),
+            )
+            conn.execute(
+                "INSERT INTO jobs VALUES (?, ?, 1, 0, ?)",
+                ("https://mercor.example/2", json.dumps({"title": "AI Tutor", "company": "Mercor", "published_at": "2026-12-05T00:00:00Z"}), "2026-12-05T00:00:00Z"),
+            )
+            conn.execute("INSERT INTO job_sources VALUES ('s1', 'https://mercor.example/1', 0)")
+            conn.execute("INSERT INTO job_sources VALUES ('s2', 'https://mercor.example/2', 0)")
+
+        with Store(legacy_path) as migrated:
+            jobs = migrated.jobs()
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["url"], "https://mercor.example/1")
+            self.assertEqual(jobs[0]["published_at"], "2026-12-01T00:00:00Z")
+            self.assertEqual(jobs[0]["sources"], ["s1", "s2"])
+            self.assertTrue(jobs[0]["saved"])
+            self.assertTrue(jobs[0]["applied"])

@@ -134,6 +134,43 @@ class StaticExportTests(unittest.TestCase):
             "https://github.com/octocat/internship-finder/actions/workflows/pages.yml",
         )
 
+    def test_export_static_deduplicates_reposts_and_keeps_latest_order_stable(self):
+        with self.product.store() as store:
+            store.refresh("himalayas:Himalayas", [
+                {
+                    "url": "https://himalayas.app/jobs/ml-intern-repost",
+                    "title": "Machine Learning Intern",
+                    "company": "AI India",
+                    "description": "Build PyTorch models and evaluation pipelines.",
+                    "location": "Remote - India",
+                    "eligibility": "india",
+                    "employment": "internship",
+                    "category": "machine-learning",
+                    "published_at": "2026-12-09T12:00:00Z",
+                },
+                {
+                    "url": "https://himalayas.app/jobs/fresh-ai-role",
+                    "title": "LLM Evaluation Intern",
+                    "company": "Fresh AI",
+                    "description": "Evaluate LLM models.",
+                    "location": "Worldwide remote",
+                    "eligibility": "worldwide",
+                    "employment": "internship",
+                    "category": "machine-learning",
+                    "published_at": "2026-12-08T12:00:00Z",
+                },
+            ])
+        out = self.root / "dist-dedup"
+        summary = export_static(self.product, out)
+        self.assertEqual(summary["listings"], 3)
+        catalog = json.loads((out / "data" / "catalog.json").read_text(encoding="utf-8"))
+        ml_jobs = [job for job in catalog["jobs"] if job["title"] == "Machine Learning Intern"]
+        self.assertEqual(len(ml_jobs), 1)
+        self.assertEqual(ml_jobs[0]["sources"], ["himalayas:Himalayas", "internshala:Internshala"])
+        self.assertEqual(ml_jobs[0]["pub_iso"], "2026-12-06T08:00:00+00:00")
+        fresh_job = next(job for job in catalog["jobs"] if job["title"] == "LLM Evaluation Intern")
+        self.assertGreater(fresh_job["pub_ms"], ml_jobs[0]["pub_ms"])
+
     def test_export_backup_includes_private_state_and_saved_snapshots(self):
         backup_path = self.root / "my-backup.json"
         summary = export_backup(self.product, backup_path)

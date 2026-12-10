@@ -20,6 +20,7 @@ from .classify import (
 )
 from .paid_work import import_openings
 from .sources import _is_blocked_platform
+from .storage import dedupe_listings
 from .web import (
     ASSETS,
     REFRESH_INTERVAL,
@@ -212,7 +213,7 @@ def export_static(product, output_dir, *, refresh=False, repo="", now=None):
 
     public_jobs = [
         serialize_job(job, current_time)
-        for job in raw_jobs
+        for job in dedupe_listings(raw_jobs)
         if _include_in_public_catalog(job, current_time)
     ]
 
