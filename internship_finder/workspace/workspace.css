@@ -103,6 +103,18 @@ button.is-applied:hover {
   background: #462c6c;
   border-color: #ecd4ff;
 }
+button.remove-listing {
+  min-height: 44px;
+  background: #21111c;
+  border-color: #8f4760;
+  color: #f6b8c9;
+}
+button.remove-listing:hover {
+  background: #3a1728;
+  border-color: #f28ba8;
+  color: #ffe4ec;
+  box-shadow: inset 0 0 0 1px #f28ba844;
+}
 .actions, .tags { gap: .5rem; }
 .tags { margin-bottom: .7rem; }
 .tags span { border: 1px solid var(--border); border-radius: 1rem; font-size: .875rem; padding: .13rem .55rem; max-width: 100%; overflow-wrap: anywhere; }
@@ -225,7 +237,12 @@ dd ul { margin: .25rem 0; padding-left: 1.3rem; }
   width: fit-content;
   max-width: calc(100% - 2rem);
   z-index: 40;
-  padding: .68rem 1.05rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: .45rem .75rem;
+  padding: .62rem 1rem;
   border-radius: .75rem;
   border: 1px solid var(--accent);
   background: #231538f5;
@@ -243,6 +260,32 @@ dd ul { margin: .25rem 0; padding-left: 1.3rem; }
   opacity: 1;
   transform: translateY(0);
 }
+#workspace-toast.is-visible:has(.toast-undo),
+#workspace-toast.is-visible.has-action {
+  pointer-events: auto;
+}
+#workspace-toast .toast-message {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+#workspace-toast .toast-undo {
+  flex-shrink: 0;
+  min-height: 32px;
+  padding: .24rem .68rem;
+  border-radius: .45rem;
+  border: 1px solid currentColor;
+  background: #ffffff1a;
+  color: inherit;
+  font-size: .9rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+#workspace-toast .toast-undo:hover {
+  background: #ffffff30;
+  border-color: #ffffff;
+  color: #ffffff;
+}
 #workspace-toast[data-variant="saved"] {
   border-color: var(--saved);
   background: #10352af5;
@@ -252,6 +295,11 @@ dd ul { margin: .25rem 0; padding-left: 1.3rem; }
   border-color: var(--accent);
   background: #2c1947f5;
   color: #f5e8ff;
+}
+#workspace-toast[data-variant="removed"] {
+  border-color: #e07a9a;
+  background: #331624f5;
+  color: #ffe3ec;
 }
 #workspace-toast[data-variant="error"] {
   border-color: var(--amber);
