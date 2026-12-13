@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "project": "internship-finder",
+  "description": "Project acceptance specification for internship-finder.",
+  "readiness_categories": ["unit", "build"],
+  "checks": [
+    {
+      "id": "pytest-full-suite",
+      "title": "Full pytest unit, contract, workspace, and static export suite",
+      "requirement_ref": "REQ-CORE-01",
+      "category": "unit",
+      "type": "command",
+      "expected_behavior": "All pytest tests in tests/ and qa/test_contract.py pass with zero failures.",
+      "mandatory": true,
+      "review_required": true,
+      "execution": {
+        "command": ["uv", "run", "--locked", "pytest", "-q"],
+        "timeout_seconds": 180
+      }
+    },
+    {
+      "id": "unittest-qa-contract",
+      "title": "Protected QA contract suite",
+      "requirement_ref": "REQ-QA-01",
+      "category": "unit",
+      "type": "command",
+      "expected_behavior": "Protected acceptance contract tests in qa/ pass cleanly.",
+      "mandatory": true,
+      "review_required": true,
+      "execution": {
+        "command": ["uv", "run", "--locked", "python", "-m", "unittest", "discover", "-s", "qa", "-v"],
+        "timeout_seconds": 120
+      }
+    }
+  ]
+}
