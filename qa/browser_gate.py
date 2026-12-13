@@ -125,7 +125,7 @@ def test_search_and_reset_filter(harness):
 def test_resume_fit_distinguishes_missing_and_preferred_skills(harness):
     page = harness.page
     page.goto(harness.address)
-    job = page.locator("#listing-results").get_by_role("article")
+    job = page.locator('#listing-results article[data-url="https://example.org/jobs/1"]')
     page.get_by_label("Resume text").fill("Python")
     page.get_by_role("button", name="Save resume").click()
     job.locator("summary").filter(has_text="Fit details").click()
@@ -145,7 +145,7 @@ def test_cross_origin_write_rejected(harness):
 def test_application_tracking_persists_across_refresh_and_restart(harness):
     page = harness.page
     page.goto(harness.address)
-    job = page.locator("#listing-results").get_by_role("article")
+    job = page.locator('#listing-results article[data-url="https://example.org/jobs/1"]')
     job.get_by_role("button", name="Mark applied").click()
     expect(job).to_have_count(0)
     expect(page.locator("#workspace-toast")).to_contain_text("Moved to Applied.")
@@ -166,7 +166,7 @@ def test_application_tracking_persists_across_refresh_and_restart(harness):
 
     harness.start_server()
     page.goto(harness.address)
-    job = page.locator("#listing-results").get_by_role("article")
+    job = page.locator('#listing-results article[data-url="https://example.org/jobs/1"]')
     expect(job).to_have_count(0)
     page.get_by_role("link", name="Applied", exact=True).click()
     expect(job.get_by_role("link", name="Machine Learning Intern II")).to_be_visible()

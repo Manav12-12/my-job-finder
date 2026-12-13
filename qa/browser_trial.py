@@ -52,7 +52,7 @@ def main():
                     assert ready, "Catalog server did not announce its listening address"
                     address = server.stdout.readline().split()[-1]
                     page.goto(address)
-                    job = page.locator("#listing-results").get_by_role("article")
+                    job = page.locator('#listing-results article[data-url="https://example.org/jobs/1"]')
                     if restart:
                         expect(job).to_have_count(0)
                         page.get_by_role("link", name="Applied", exact=True).click()

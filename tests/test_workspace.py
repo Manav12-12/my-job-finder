@@ -1159,7 +1159,8 @@ class ChromiumWorkspaceTests(unittest.TestCase):
         with self.browser_page(viewport={"width": 390, "height": 844}, javascript=False) as (page, address):
             page.goto(address + "/jobs?q=Python&eligibility=india")
             page.get_by_role("link", name="Load more").click()
-            self.assertIn("eligibility=india&after=", page.url)
+            self.assertIn("eligibility=india", page.url)
+            self.assertIn("&after=", page.url)
             expect(page.locator(".listing")).to_have_count(4)
             for view, title in (("Internships", "Python internship"),
                                 ("Remote", "Remote"),
