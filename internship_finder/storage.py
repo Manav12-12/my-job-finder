@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     details TEXT NOT NULL,
     applied INTEGER NOT NULL DEFAULT 0 CHECK (applied IN (0, 1)),
     saved INTEGER NOT NULL DEFAULT 0 CHECK (saved IN (0, 1)),
+    dismissed INTEGER NOT NULL DEFAULT 0 CHECK (dismissed IN (0, 1)),
     first_seen TEXT NOT NULL,
     fingerprint TEXT
 );
@@ -240,6 +241,7 @@ def dedupe_listings(jobs: Iterable[Mapping[str, object]]) -> list[dict]:
             updated["first_seen"] = first_seen
         updated["applied"] = bool(existing.get("applied") or job.get("applied"))
         updated["saved"] = bool(existing.get("saved") or job.get("saved"))
+        updated["dismissed"] = bool(existing.get("dismissed") or job.get("dismissed"))
         updated["stale"] = bool(existing.get("stale", False) and job.get("stale", False))
         updated["sources"] = sorted(
             {str(s) for s in existing.get("sources", ()) if s}
@@ -274,6 +276,11 @@ class Store:
                         "ALTER TABLE jobs ADD COLUMN saved INTEGER NOT NULL DEFAULT 0 "
                         "CHECK (saved IN (0, 1))"
                     )
+                if "dismissed" not in columns:
+                    connection.execute(
+                        "ALTER TABLE jobs ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0 "
+                        "CHECK (dismissed IN (0, 1))"
+                    )
                 if "first_seen" not in columns:
                     connection.execute("ALTER TABLE jobs ADD COLUMN first_seen TEXT")
                     connection.execute(f"UPDATE jobs SET first_seen = {_NOW}")
@@ -291,7 +298,7 @@ class Store:
     @staticmethod
     def _backfill_and_consolidate(connection: sqlite3.Connection) -> None:
         rows = connection.execute(
-            "SELECT url, details, applied, saved, first_seen, fingerprint "
+            "SELECT url, details, applied, saved, dismissed, first_seen, fingerprint "
             "FROM jobs ORDER BY first_seen ASC, url ASC"
         ).fetchall()
         updates: list[tuple[str | None, str]] = []
@@ -313,6 +320,7 @@ class Store:
                 "details": details,
                 "applied": int(row["applied"]),
                 "saved": int(row["saved"]),
+                "dismissed": int(row["dismissed"]),
                 "first_seen": row["first_seen"],
                 "fingerprint": fp,
                 "apply_url": apply_url,
@@ -343,6 +351,7 @@ class Store:
                 )
                 target["applied"] = int(bool(target["applied"] or record["applied"]))
                 target["saved"] = int(bool(target["saved"] or record["saved"]))
+                target["dismissed"] = int(bool(target["dismissed"] or record["dismissed"]))
                 earliest_fs = _earliest_timestamp(target["first_seen"], record["first_seen"])
                 if earliest_fs:
                     target["first_seen"] = earliest_fs
@@ -376,13 +385,14 @@ class Store:
                 connection.execute(
                     """
                     UPDATE jobs
-                    SET details = ?, applied = ?, saved = ?, first_seen = ?, fingerprint = ?
+                    SET details = ?, applied = ?, saved = ?, dismissed = ?, first_seen = ?, fingerprint = ?
                     WHERE url = ?
                     """,
                     (
                         json.dumps(target["details"]),
                         target["applied"],
                         target["saved"],
+                        target["dismissed"],
                         target["first_seen"],
                         listing_fingerprint(target["details"]),
                         target_url,
@@ -524,24 +534,25 @@ class Store:
                     ((source, url) for url in sorted(active_urls)),
                 )
 
-    def jobs(self) -> list[dict]:
+    def jobs(self, *, include_dismissed: bool = False) -> list[dict]:
         """Return all known listings with provenance and aggregate freshness."""
-        return self._jobs(saved_only=False)
+        return self._jobs(saved_only=False, include_dismissed=include_dismissed)
 
-    def saved_jobs(self) -> list[dict]:
-        """Return bookmarked listings, including stale and expired listings."""
-        return self._jobs(saved_only=True)
+    def saved_jobs(self, *, include_dismissed: bool = False) -> list[dict]:
+        """Return bookmarked or applied listings, including stale and expired listings."""
+        return self._jobs(saved_only=True, include_dismissed=include_dismissed)
 
-    def _jobs(self, *, saved_only: bool) -> list[dict]:
+    def _jobs(self, *, saved_only: bool, include_dismissed: bool = False) -> list[dict]:
         rows = self._connection.execute(
             """
-            SELECT jobs.url, jobs.details, jobs.applied, jobs.saved, jobs.first_seen,
-                   job_sources.source, job_sources.stale
+            SELECT jobs.url, jobs.details, jobs.applied, jobs.saved, jobs.dismissed,
+                   jobs.first_seen, job_sources.source, job_sources.stale
             FROM jobs JOIN job_sources USING (url)
-            WHERE NOT ? OR jobs.saved = 1
+            WHERE (NOT ? OR jobs.saved = 1 OR jobs.applied = 1)
+              AND (? OR jobs.dismissed = 0)
             ORDER BY jobs.url, job_sources.source
             """,
-            (saved_only,),
+            (int(bool(saved_only)), int(bool(include_dismissed))),
         )
         listings = {}
         for row in rows:
@@ -552,6 +563,7 @@ class Store:
                     "url": url,
                     "applied": bool(row["applied"]),
                     "saved": bool(row["saved"]),
+                    "dismissed": bool(row["dismissed"]),
                     "first_seen": row["first_seen"],
                     "sources": [],
                     "stale": True,
@@ -587,11 +599,26 @@ class Store:
                 (int(bool(saved)), _canonical_url(url)),
             )
 
+    def set_dismissed(self, url: str, dismissed: bool) -> None:
+        """Update the dismissed status of a known listing without clearing saved or applied."""
+        with self._connection as connection:
+            connection.execute(
+                "UPDATE jobs SET dismissed = ? WHERE url = ?",
+                (int(bool(dismissed)), _canonical_url(url)),
+            )
+
+    def dismissed_urls(self) -> list[str]:
+        """Return canonical URLs of all dismissed listings in sorted order."""
+        rows = self._connection.execute(
+            "SELECT url FROM jobs WHERE dismissed = 1 ORDER BY url"
+        )
+        return [row["url"] for row in rows]
+
     def get_job_state(self, url: str) -> dict | None:
-        """Return canonical URL and applied/saved flags for a known listing, or None."""
+        """Return canonical URL and applied/saved/dismissed flags for a known listing, or None."""
         canonical = _canonical_url(url)
         row = self._connection.execute(
-            "SELECT url, applied, saved FROM jobs WHERE url = ?",
+            "SELECT url, applied, saved, dismissed FROM jobs WHERE url = ?",
             (canonical,),
         ).fetchone()
         if row is None:
@@ -600,6 +627,7 @@ class Store:
             "url": row["url"],
             "applied": bool(row["applied"]),
             "saved": bool(row["saved"]),
+            "dismissed": bool(row["dismissed"]),
         }
 
     def sources(self) -> list[dict]:
@@ -629,6 +657,7 @@ class Store:
                        json_extract(jobs.details, '$.published_at') IS NULL AS missing_date
                 FROM jobs JOIN job_sources USING (url)
                 WHERE job_sources.stale = 0
+                  AND jobs.dismissed = 0
                   AND COALESCE(json_extract(jobs.details, '$.expires_at'), unixepoch() + 1) > unixepoch()
                 GROUP BY jobs.url
             )
