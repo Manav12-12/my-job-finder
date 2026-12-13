@@ -89,6 +89,7 @@ class StaticExportTests(unittest.TestCase):
             store.set_saved("https://www.freelancer.com/projects/python/api-build", True)
             store.set_applied("https://www.freelancer.com/projects/python/api-build", True)
             store.set_saved("https://example.org/expired-job", True)
+            store.set_dismissed("https://internshala.com/internship/detail/ml-intern-1", True)
 
     def test_export_static_bundle_and_privacy_isolation(self):
         out = self.root / "dist"
@@ -116,12 +117,18 @@ class StaticExportTests(unittest.TestCase):
                 "https://internshala.com/internship/detail/ml-intern-1",
             },
         )
-        # No private state (resume, saved, applied) may leak into public static files.
+        # Static shell uses Applied nav label while keeping /saved route.
+        index_html = (out / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<a href="#/saved" data-route="/saved">Applied</a>', index_html)
+        self.assertNotIn('<a href="#/saved" data-route="/saved">Saved</a>', index_html)
+
+        # No private state (resume, saved, applied, dismissed) may leak into public static files.
         raw_catalog = (out / "data" / "catalog.json").read_text(encoding="utf-8")
         self.assertNotIn("Built backend APIs in Python and PostgreSQL.", raw_catalog)
         for job in catalog["jobs"]:
             self.assertNotIn("saved", job)
             self.assertNotIn("applied", job)
+            self.assertNotIn("dismissed", job)
             self.assertIn("experience", job)
             self.assertIn("pay", job)
             self.assertIn("is_remote", job)
@@ -176,6 +183,7 @@ class StaticExportTests(unittest.TestCase):
         summary = export_backup(self.product, backup_path)
         self.assertEqual(summary["saved"], 2)
         self.assertEqual(summary["applied"], 1)
+        self.assertEqual(summary["dismissed"], 1)
         self.assertTrue(summary["has_resume"])
         self.assertEqual(backup_path.stat().st_mode & 0o077, 0)
 
@@ -190,6 +198,10 @@ class StaticExportTests(unittest.TestCase):
             ],
         )
         self.assertEqual(payload["applied"], ["https://www.freelancer.com/projects/python/api-build"])
+        self.assertEqual(
+            payload["dismissed"],
+            ["https://internshala.com/internship/detail/ml-intern-1"],
+        )
         self.assertIn("https://example.org/expired-job", payload["saved_listings"])
 
     def test_cli_export_static_and_export_backup(self):
@@ -293,6 +305,34 @@ class StaticExportTests(unittest.TestCase):
         assert.deepStrictEqual(
           app.filterJobsForRoute(routeSample, "/paid-work", nowSec).map((j) => j.url),
           ["https://ex/ai-job", "https://ex/sw-job"]
+        );
+
+        // filterJobsForRoute excludes appliedSet and dismissedSet listings from normal catalog views
+        const appliedSet = new Set(["https://ex/ai-job", "https://ex/ai-intern"]);
+        const dismissedSet = new Set(["https://ex/cyber-job", "https://ex/sw-job"]);
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/", nowSec, {{ appliedSet, dismissedSet }}).map((j) => j.url),
+          ["https://ex/cyber-intern", "https://ex/sw-intern"]
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/jobs", nowSec, {{ appliedSet }}).map((j) => j.url),
+          ["https://ex/cyber-job"]
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/jobs", nowSec, {{ appliedSet, dismissedSet }}).map((j) => j.url),
+          []
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/internships", nowSec, {{ appliedSet, dismissedSet }}).map((j) => j.url),
+          ["https://ex/cyber-intern"]
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/remote", nowSec, {{ appliedSet, dismissedSet }}).map((j) => j.url),
+          ["https://ex/cyber-intern", "https://ex/sw-intern"]
+        );
+        assert.deepStrictEqual(
+          app.filterJobsForRoute(routeSample, "/paid-work", nowSec, {{ appliedSet, dismissedSet }}).map((j) => j.url),
+          []
         );
 
         // XSS URL guard

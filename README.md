@@ -1,7 +1,7 @@
 # Internship Finder
 
 A private local workspace for AI, cybersecurity, and software jobs, internships, apprenticeships, and remote freelance work.
-Saved listings, application tracking, and resume data live outside the repository.
+Saved listings, application tracking, removed listings, and resume data live outside the repository.
 
 ## Run locally
 
@@ -15,16 +15,16 @@ uv run --locked internship-finder serve
 
 Open `http://127.0.0.1:8765` in your browser.
 Use `serve --port 9000` to choose another port.
-Choose **Jobs** for other employment types, **Internships** for internships and apprenticeships together, **Remote** for remote-only listings, or **Saved** for your bookmarks.
+Choose **Jobs** for other employment types, **Internships** for internships and apprenticeships together, **Remote** for remote-only listings, or **Applied** (`/saved`) for your applied and saved listings.
 The home view combines all listing types.
 Open **Paid Work** for paid remote contracts and part-time openings available from India.
-Each listing offers **Apply on source**, **Save listing**, and **Mark applied**.
+Each listing offers **Apply on source**, **Save listing**, **Mark applied**, and **Remove**.
 The local server imports bundled manually checked leads at startup.
 Use the **Source** filter to show leads from a specific freelance platform or contract board.
 Marketplace leads with no stated deadline have a local recheck cutoff and disappear from active views after it.
 Search looks across listing titles, companies, locations, descriptions, sources, pay, and experience labels, with support for common tech aliases, quoted phrases, `OR` queries, and `-exclude` terms.
 Cards preview long descriptions and provide **Read full description** to expand them.
-Use the category, eligibility, employment, source, experience level (including **PhD / Doctoral**), pay, application, and listing-status filters alongside the sort selector to narrow and order results.
+Use the category, eligibility, employment, source, experience level (including **PhD / Doctoral**), pay, and listing-status filters (plus the application-status filter in **Applied**) alongside the sort selector to narrow and order results.
 With JavaScript enabled, changing a filter or sort selector updates the listings immediately in place while keeping **Search** and **Reset** working with or without scripts.
 By default, listings appear in a source-diversified random order that refreshes on each load (with a **Shuffle order** button to re-shuffle in place), unless you sort by **Latest first** or another explicit order.
 When sorted by **Latest first**, real source publication dates rank ahead of source-updated and first-seen fallbacks.
@@ -35,10 +35,12 @@ Dates with no supplied time zone use UTC for ordering and display their time zon
 With JavaScript enabled, it appends the next page and moves keyboard focus to the first new listing.
 With JavaScript disabled, the same link opens a server-rendered next page.
 A stale listing is one that no longer appears in any of its sources' latest successful snapshots.
-Saved listings remain available after going stale or expiring.
+Applied and saved listings remain available in **Applied** (`/saved`) after going stale or expiring.
 
 **Save listing** adds a local bookmark, highlights the card with a **Saved** badge and active button state, and confirms changes with a bottom toast notification.
-**Apply on source** opens the employer or provider site in a new tab, and **Mark applied** and **Undo applied** update your local application status in place.
+**Apply on source** opens the employer or provider site in a new tab.
+**Mark applied** moves the listing out of normal catalog views into the **Applied** (`/saved`) tab, with an **Undo** toast to reverse the change if clicked by mistake, while **Undo applied** clears the application status from **Applied**.
+**Remove** hides an unwanted listing immediately with a one-click **Undo** toast and keeps it permanently hidden across future refreshes.
 Clicking a listing card marks it as the active selected job with an unmistakable highlighted border and **Selected** indicator.
 Paste your resume into **Resume** and save it to see required and preferred matches, gaps, uncertainty, and supporting excerpts under **Fit details**.
 Save an empty field to clear the resume.
@@ -79,7 +81,7 @@ It uses the same persisted 10-hour interval and skips a refresh already in progr
 
 You can host the catalog online with zero local server using GitHub Pages and the included [pages.yml](.github/workflows/pages.yml) workflow.
 The workflow runs every 10 hours (`17 */10 * * *`), refreshes all configured sources, builds a static bundle into `dist/`, and deploys it via GitHub Pages.
-On the hosted site, your resume, saved listings, and applied flags are stored privately in your browser's `localStorage` and are never uploaded to GitHub.
+On the hosted site, your resume, saved listings, applied flags, and removed listings are stored privately in your browser's `localStorage` and are never uploaded to GitHub.
 Use **Export backup (.json)** and **Import backup (.json)** in the **Resume & local data** panel to back up or move your browser state across devices.
 
 To enable GitHub Pages after pushing this repository to GitHub:

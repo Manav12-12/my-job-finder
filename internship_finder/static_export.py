@@ -52,7 +52,7 @@ _STATIC_HTML = """<!doctype html>
         <a href="#/internships" data-route="/internships">Internships</a>
         <a href="#/remote" data-route="/remote">Remote</a>
         <a href="#/paid-work" data-route="/paid-work">Paid Work</a>
-        <a href="#/saved" data-route="/saved">Saved</a>
+        <a href="#/saved" data-route="/saved">Applied</a>
         <a href="#/sources" data-route="/sources">Sources</a>
       </nav>
     </div>
@@ -207,7 +207,7 @@ def export_static(product, output_dir, *, refresh=False, repo="", now=None):
     generated_at = datetime.fromtimestamp(current_time, timezone.utc).isoformat().replace("+00:00", "Z")
 
     with product.store() as store:
-        raw_jobs = store.jobs()
+        raw_jobs = store.jobs(include_dismissed=True)
         sources, last_refresh, config_error = product.source_dashboard(store.sources())
         counts = store.current_catalog_counts()
 
@@ -266,13 +266,14 @@ def export_static(product, output_dir, *, refresh=False, repo="", now=None):
 
 
 def export_backup(product, output_path, *, now=None):
-    """Export private local resume, saved listings, and applied flags into a portable JSON backup."""
+    """Export private local resume, saved listings, applied flags, and dismissed URLs into a portable JSON backup."""
     current_time = time() if now is None else now
     exported_at = datetime.fromtimestamp(current_time, timezone.utc).isoformat().replace("+00:00", "Z")
     resume = product.read_resume()
     with product.store() as store:
-        saved_jobs = store.saved_jobs()
-        all_jobs = store.jobs()
+        saved_jobs = store.saved_jobs(include_dismissed=True)
+        all_jobs = store.jobs(include_dismissed=True)
+        dismissed = store.dismissed_urls()
 
     payload = {
         "version": 1,
@@ -280,6 +281,7 @@ def export_backup(product, output_path, *, now=None):
         "resume": resume,
         "saved": sorted(job["url"] for job in saved_jobs),
         "applied": sorted(job["url"] for job in all_jobs if job.get("applied")),
+        "dismissed": dismissed,
         "saved_listings": {job["url"]: serialize_job(job, current_time) for job in saved_jobs},
     }
 
@@ -301,5 +303,6 @@ def export_backup(product, output_path, *, now=None):
         "output": str(target),
         "saved": len(payload["saved"]),
         "applied": len(payload["applied"]),
+        "dismissed": len(payload["dismissed"]),
         "has_resume": bool(resume.strip()),
     }
