@@ -7,6 +7,7 @@
     resume: "internship_finder.v1.resume",
     saved: "internship_finder.v1.saved",
     applied: "internship_finder.v1.applied",
+    dismissed: "internship_finder.v1.dismissed",
     savedListings: "internship_finder.v1.saved_listings",
   };
 
@@ -16,7 +17,7 @@
     "/internships": "Internships",
     "/remote": "Remote",
     "/paid-work": "Paid Work",
-    "/saved": "Saved",
+    "/saved": "Applied",
     "/sources": "Sources",
   };
 
@@ -270,9 +271,21 @@
   }
 
   // Browser localStorage persistence
+  function getStorage() {
+    try {
+      if (typeof window !== "undefined" && window.localStorage) return window.localStorage;
+      if (typeof globalThis !== "undefined" && globalThis.localStorage) return globalThis.localStorage;
+    } catch {
+      return null;
+    }
+    return null;
+  }
+
   function readJsonStorage(key, fallback) {
     try {
-      const raw = window.localStorage.getItem(key);
+      const storage = getStorage();
+      if (!storage) return fallback;
+      const raw = storage.getItem(key);
       if (!raw) return fallback;
       const parsed = JSON.parse(raw);
       return parsed ?? fallback;
@@ -283,7 +296,9 @@
 
   function writeJsonStorage(key, value) {
     try {
-      window.localStorage.setItem(key, JSON.stringify(value));
+      const storage = getStorage();
+      if (!storage) return false;
+      storage.setItem(key, JSON.stringify(value));
       return true;
     } catch {
       return false;
@@ -292,7 +307,8 @@
 
   function getResume() {
     try {
-      return window.localStorage.getItem(STORAGE_KEYS.resume) || "";
+      const storage = getStorage();
+      return storage ? storage.getItem(STORAGE_KEYS.resume) || "" : "";
     } catch {
       return "";
     }
@@ -300,7 +316,9 @@
 
   function setResume(text) {
     try {
-      window.localStorage.setItem(STORAGE_KEYS.resume, String(text || ""));
+      const storage = getStorage();
+      if (!storage) return false;
+      storage.setItem(STORAGE_KEYS.resume, String(text || ""));
       return true;
     } catch {
       return false;
@@ -317,6 +335,11 @@
     return new Set(Array.isArray(items) ? items.filter((u) => typeof u === "string") : []);
   }
 
+  function getDismissedSet() {
+    const items = readJsonStorage(STORAGE_KEYS.dismissed, []);
+    return new Set(Array.isArray(items) ? items.filter((u) => typeof u === "string") : []);
+  }
+
   function getSavedSnapshots() {
     const obj = readJsonStorage(STORAGE_KEYS.savedListings, {});
     return obj && typeof obj === "object" && !Array.isArray(obj) ? obj : {};
@@ -330,17 +353,20 @@
 
   function setSavedState(job, saved) {
     const savedSet = getSavedSet();
+    const appliedSet = getAppliedSet();
     const snapshots = getSavedSnapshots();
     if (saved) {
       savedSet.add(job.url);
       snapshots[job.url] = cleanJobSnapshot(job);
     } else {
       savedSet.delete(job.url);
-      delete snapshots[job.url];
+      if (!appliedSet.has(job.url)) {
+        delete snapshots[job.url];
+      }
     }
     writeJsonStorage(STORAGE_KEYS.saved, Array.from(savedSet).sort());
     writeJsonStorage(STORAGE_KEYS.savedListings, snapshots);
-    return { saved: savedSet.has(job.url), applied: getAppliedSet().has(job.url) };
+    return { saved: savedSet.has(job.url), applied: appliedSet.has(job.url) };
   }
 
   function setAppliedState(job, applied) {
@@ -360,13 +386,32 @@
     return { saved: savedSet.has(job.url), applied: appliedSet.has(job.url) };
   }
 
+  function setDismissedState(job, dismissed) {
+    const url = typeof job === "string" ? job : job?.url;
+    if (!url) return { saved: false, applied: false, dismissed: false };
+    const dismissedSet = getDismissedSet();
+    if (dismissed) {
+      dismissedSet.add(url);
+    } else {
+      dismissedSet.delete(url);
+    }
+    writeJsonStorage(STORAGE_KEYS.dismissed, Array.from(dismissedSet).sort());
+    return {
+      saved: getSavedSet().has(url),
+      applied: getAppliedSet().has(url),
+      dismissed: dismissedSet.has(url),
+    };
+  }
+
   function buildBackupPayload() {
     const savedSet = getSavedSet();
     const appliedSet = getAppliedSet();
+    const dismissedSet = getDismissedSet();
     const snapshots = getSavedSnapshots();
     const byUrl = new Map(catalogJobs.map((j) => [j.url, j]));
     const savedListings = {};
-    for (const url of savedSet) {
+    const snapshotUrls = new Set([...savedSet, ...appliedSet]);
+    for (const url of snapshotUrls) {
       const sourceJob = byUrl.get(url) || snapshots[url];
       savedListings[url] = sourceJob ? cleanJobSnapshot(sourceJob) : { url, title: url, sources: [] };
     }
@@ -376,6 +421,7 @@
       resume: getResume(),
       saved: Array.from(savedSet).sort(),
       applied: Array.from(appliedSet).sort(),
+      dismissed: Array.from(dismissedSet).sort(),
       saved_listings: savedListings,
     };
   }
@@ -391,8 +437,12 @@
     const applied = Array.isArray(raw.applied)
       ? raw.applied.filter((u) => typeof u === "string" && safeHttpUrl(u))
       : [];
+    const dismissed = Array.isArray(raw.dismissed)
+      ? raw.dismissed.filter((u) => typeof u === "string" && safeHttpUrl(u))
+      : [];
     const savedSet = new Set([...getSavedSet(), ...saved, ...applied]);
     const appliedSet = new Set([...getAppliedSet(), ...applied]);
+    const dismissedSet = new Set([...getDismissedSet(), ...dismissed]);
     const snapshots = { ...getSavedSnapshots() };
     if (raw.saved_listings && typeof raw.saved_listings === "object" && !Array.isArray(raw.saved_listings)) {
       for (const [url, item] of Object.entries(raw.saved_listings)) {
@@ -403,8 +453,9 @@
     }
     writeJsonStorage(STORAGE_KEYS.saved, Array.from(savedSet).sort());
     writeJsonStorage(STORAGE_KEYS.applied, Array.from(appliedSet).sort());
+    writeJsonStorage(STORAGE_KEYS.dismissed, Array.from(dismissedSet).sort());
     writeJsonStorage(STORAGE_KEYS.savedListings, snapshots);
-    return { saved: savedSet.size, applied: appliedSet.size };
+    return { saved: savedSet.size, applied: appliedSet.size, dismissed: dismissedSet.size };
   }
 
   // Client-side fit assessment (mirrors internship_finder/fit.py)
@@ -851,11 +902,13 @@
   }
 
   // Routing via URL hash (#/path?query)
-  function parseRoute() {
-    const raw = (window.location.hash || "#/").replace(/^#/, "");
+  function parseRoute(rawHash) {
+    const source = typeof rawHash === "string" ? rawHash : (window.location.hash || "#/");
+    const raw = source.replace(/^#/, "");
     const [rawPath, rawQuery = ""] = raw.split("?");
     let path = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
     if (path === "/apprenticeships") path = "/internships";
+    if (path === "/applied") path = "/saved";
     if (!Object.prototype.hasOwnProperty.call(VIEWS, path)) path = "/";
     const params = new URLSearchParams(rawQuery);
     return { path, params };
@@ -883,7 +936,7 @@
     }
   }
 
-  function showToast(message, variant = "neutral") {
+  function showToast(message, variant = "neutral", { undoLabel = "", onUndo = null, durationMs = null } = {}) {
     if (!message || !document.body) return;
     let toast = document.querySelector("#workspace-toast");
     if (!toast) {
@@ -894,13 +947,40 @@
       document.body.append(toast);
     }
     toast.dataset.variant = variant;
-    toast.textContent = message;
+    toast.replaceChildren();
+
+    const msgSpan = document.createElement("span");
+    msgSpan.className = "toast-message";
+    msgSpan.textContent = message;
+    toast.append(msgSpan);
+
+    const hasUndo = typeof onUndo === "function";
+    if (hasUndo) {
+      const undoBtn = document.createElement("button");
+      undoBtn.type = "button";
+      undoBtn.className = "toast-undo";
+      undoBtn.textContent = undoLabel || "Undo";
+      undoBtn.addEventListener("click", () => {
+        if (toastTimer !== null) {
+          clearTimeout(toastTimer);
+          toastTimer = null;
+        }
+        toast.classList.remove("is-visible");
+        toast.classList.remove("has-action");
+        onUndo();
+      });
+      toast.append(undoBtn);
+    }
+
+    toast.classList.toggle("has-action", hasUndo);
     toast.classList.add("is-visible");
     if (toastTimer !== null) clearTimeout(toastTimer);
+    const timeout = typeof durationMs === "number" && durationMs > 0 ? durationMs : hasUndo ? 6000 : 3500;
     toastTimer = window.setTimeout(() => {
       toast.classList.remove("is-visible");
+      toast.classList.remove("has-action");
       toastTimer = null;
-    }, 3500);
+    }, timeout);
   }
 
   function selectCard(card) {
@@ -1004,6 +1084,7 @@
     <a class="button primary" href="${escapeHtml(applyHref)}" target="_blank" rel="noopener noreferrer">Apply on source</a>
     <button type="button" data-action="save" class="${isSaved ? "is-saved" : ""}" aria-pressed="${isSaved ? "true" : "false"}">${isSaved ? "Remove saved listing" : "Save listing"}</button>
     <button type="button" data-action="applied" class="${isApplied ? "is-applied" : ""}" aria-pressed="${isApplied ? "true" : "false"}">${isApplied ? "Undo applied" : "Mark applied"}</button>
+    <button type="button" data-action="dismiss" class="remove-listing" aria-label="Remove listing">Remove</button>
   </div>
   ${renderFitDetails(resume, job.description)}
   <p class="meta provenance">Sources: ${escapeHtml(provenance)}</p>
@@ -1084,8 +1165,13 @@
 </section>`;
   }
 
-  function filterJobsForRoute(jobs, path, nowSec) {
+  function filterJobsForRoute(jobs, path, nowSec, opts = {}) {
+    const { appliedSet = null, dismissedSet = null } = opts || {};
+    const applied = appliedSet instanceof Set ? appliedSet : appliedSet ? new Set(appliedSet) : null;
+    const dismissed = dismissedSet instanceof Set ? dismissedSet : dismissedSet ? new Set(dismissedSet) : null;
     let list = jobs.filter((job) => {
+      if (dismissed && dismissed.has(job.url)) return false;
+      if (applied && applied.has(job.url)) return false;
       if (typeof job.expires_at === "number" && job.expires_at <= nowSec) return false;
       const srcs = job.sources || [];
       if ((job.stale || job.expires_at == null) && srcs.length && srcs.every((s) => s.startsWith("unstop:"))) {
@@ -1113,29 +1199,33 @@
     return list;
   }
 
-  function getJobsForRoute(path, savedSet, nowSec) {
+  function getJobsForRoute(path, savedSet, appliedSet, dismissedSet, nowSec) {
     if (path === "/saved") {
       const byUrl = new Map(catalogJobs.map((j) => [j.url, j]));
       const snapshots = getSavedSnapshots();
+      const combined = new Set([...savedSet, ...appliedSet]);
       const out = [];
-      for (const url of savedSet) {
+      for (const url of combined) {
+        if (dismissedSet && dismissedSet.has(url)) continue;
         const job = byUrl.get(url) || snapshots[url];
         if (job) out.push(job);
       }
       return out;
     }
-    return filterJobsForRoute(catalogJobs, path, nowSec);
+    return filterJobsForRoute(catalogJobs, path, nowSec, { appliedSet, dismissedSet });
   }
 
   function renderCatalogView(path, params) {
     const nowSec = Date.now() / 1000;
     const savedSet = getSavedSet();
     const appliedSet = getAppliedSet();
+    const dismissedSet = getDismissedSet();
     const resume = getResume();
-    const baseJobs = getJobsForRoute(path, savedSet, nowSec);
+    const baseJobs = getJobsForRoute(path, savedSet, appliedSet, dismissedSet, nowSec);
+    const activeFilters = path === "/saved" ? FILTERS : FILTERS.filter(([key]) => key !== "applied");
 
     const selected = {};
-    for (const [key] of FILTERS) {
+    for (const [key] of activeFilters) {
       selected[key] = params.get(key) || "";
     }
     selected.employment = employmentGroup(selected.employment);
@@ -1165,7 +1255,7 @@
       }
     }
 
-    const controlsHtml = FILTERS.map(([key, label]) => {
+    const controlsHtml = activeFilters.map(([key, label]) => {
       let values;
       if (key === "experience") {
         values = [...EXPERIENCE_FILTER_OPTIONS];
@@ -1273,7 +1363,11 @@ ${heading}
       brand.setAttribute("aria-current", path === "/" ? "page" : "false");
     }
     for (const link of document.querySelectorAll("#workspace-nav a[data-route]")) {
-      if (link.dataset.route === path) link.setAttribute("aria-current", "page");
+      const route = link.dataset.route === "/applied" ? "/saved" : link.dataset.route;
+      if (route === "/saved") {
+        link.textContent = VIEWS["/saved"];
+      }
+      if (route === path) link.setAttribute("aria-current", "page");
       else link.removeAttribute("aria-current");
     }
   }
@@ -1338,13 +1432,53 @@ ${heading}
           const status = document.querySelector("#page-status");
           if (status) status.textContent = msg;
         } else if (action === "applied") {
+          const { path } = parseRoute();
           const next = card.dataset.applied !== "1";
+          const wasSaved = card.dataset.saved === "1";
           const state = setAppliedState(job, next);
-          const msg = state.applied ? "Marked applied and saved locally." : "Application status cleared.";
-          showToast(msg, state.applied ? "applied" : "neutral");
+          if (state.applied && path !== "/saved") {
+            if (selectedUrl === job.url) selectedUrl = "";
+            const msg = "Moved to Applied.";
+            render();
+            const status = document.querySelector("#page-status");
+            if (status) status.textContent = msg;
+            showToast(msg, "applied", {
+              undoLabel: "Undo",
+              onUndo: () => {
+                setAppliedState(job, false);
+                if (!wasSaved) setSavedState(job, false);
+                const undoMsg = "Application status cleared.";
+                render();
+                const nextStatus = document.querySelector("#page-status");
+                if (nextStatus) nextStatus.textContent = undoMsg;
+                showToast(undoMsg, "neutral");
+              },
+            });
+          } else {
+            const msg = state.applied ? "Marked applied and saved locally." : "Application status cleared.";
+            render();
+            const status = document.querySelector("#page-status");
+            if (status) status.textContent = msg;
+            showToast(msg, state.applied ? "applied" : "neutral");
+          }
+        } else if (action === "dismiss") {
+          setDismissedState(job, true);
+          if (selectedUrl === job.url) selectedUrl = "";
+          const msg = "Listing removed.";
           render();
           const status = document.querySelector("#page-status");
           if (status) status.textContent = msg;
+          showToast(msg, "removed", {
+            undoLabel: "Undo",
+            onUndo: () => {
+              setDismissedState(job, false);
+              const restoredMsg = "Listing restored.";
+              render();
+              const nextStatus = document.querySelector("#page-status");
+              if (nextStatus) nextStatus.textContent = restoredMsg;
+              showToast(restoredMsg, "neutral");
+            },
+          });
         }
         return;
       }
@@ -1412,7 +1546,9 @@ ${heading}
           .then((text) => {
             const summary = importBackupPayload(JSON.parse(text));
             render();
-            showToast(`Imported backup (${summary.saved} saved, ${summary.applied} applied).`, "saved");
+            const parts = [`${summary.saved} saved`, `${summary.applied} applied`];
+            if (summary.dismissed) parts.push(`${summary.dismissed} dismissed`);
+            showToast(`Imported backup (${parts.join(", ")}).`, "saved");
           })
           .catch(() => {
             showToast("Could not import backup JSON. Check the file format.", "error");
@@ -1492,14 +1628,29 @@ ${heading}
 
   if (typeof globalThis !== "undefined") {
     globalThis.__INTERNSHIP_FINDER_STATIC__ = {
+      VIEWS,
+      STORAGE_KEYS,
       assessFit,
       compactLocation,
       filterJobsForRoute,
+      getJobsForRoute,
+      getSavedSet,
+      getAppliedSet,
+      getDismissedSet,
+      setSavedState,
+      setAppliedState,
+      setDismissedState,
+      buildBackupPayload,
+      importBackupPayload,
+      parseRoute,
       parseSearchQuery,
       matchesSearch,
       sortJobs,
       optionLabel,
       safeHttpUrl,
+      renderListingCard,
+      renderCatalogView,
+      showToast,
     };
   }
 })();
