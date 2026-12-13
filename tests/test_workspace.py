@@ -248,12 +248,20 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Built services in Python.", saved)
         self.assertEqual(self.request("/applied", {"url": url, "applied": "1"})[0], 303)
         self.assertIn("Undo applied", self.page("/saved"))
+        self.assertNotIn(f'data-url="{url}"', self.page("/jobs?q=Python+engineer+14"))
         self.assertEqual(self.request("/save", {"url": url, "saved": "0"}, "https://example.org")[0], 403)
         self.assertEqual(self.request("/save", {"url": url, "saved": "0", "return_to": "//example.org"})[0], 400)
         self.assertEqual(self.request("/save", {"url": url, "saved": "0"})[0], 303)
-        self.assertNotIn("Python engineer 14", self.page("/saved"))
+        # Applied listings remain visible in /saved (Applied) even if unbookmarked.
+        self.assertIn("Python engineer 14", self.page("/saved"))
         with self.product.store() as store:
-            self.assertTrue(next(job["applied"] for job in store.jobs() if job["url"] == url))
+            state = store.get_job_state(url)
+            self.assertTrue(state["applied"])
+            self.assertFalse(state["saved"])
+        # Undoing applied removes it from /saved when not saved, and restores it to /jobs.
+        self.assertEqual(self.request("/applied", {"url": url, "applied": "0"})[0], 303)
+        self.assertNotIn("Python engineer 14", self.page("/saved"))
+        self.assertIn(f'data-url="{url}"', self.page("/jobs?q=Python+engineer+14"))
 
     def test_dashboard_reports_outage_and_persisted_schedule(self):
         html = self.page("/sources")
@@ -296,7 +304,11 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertIn("Content-Type: application/json", headers)
-        self.assertEqual(json.loads(body), {"ok": True, "url": url, "applied": True, "saved": True})
+        self.assertEqual(
+            json.loads(body),
+            {"ok": True, "url": url, "applied": True, "saved": True, "dismissed": False},
+        )
+        self.assertNotIn(f'data-url="{url}"', self.page("/jobs?q=Python+engineer+14"))
 
         saved_html = self.page("/saved")
         self.assertIn('id="listings-section"', saved_html)
@@ -312,7 +324,10 @@ class WorkspaceTests(unittest.TestCase):
             accept="application/json",
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"ok": True, "url": url, "applied": False, "saved": True})
+        self.assertEqual(
+            json.loads(body),
+            {"ok": True, "url": url, "applied": False, "saved": True, "dismissed": False},
+        )
         saved_html = self.page("/saved")
         self.assertIn(f'data-url="{url}" data-applied="0" data-saved="1"', saved_html)
         self.assertIn('<span class="applied-status">Not applied</span>', saved_html)
@@ -324,7 +339,10 @@ class WorkspaceTests(unittest.TestCase):
             accept="application/json",
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body), {"ok": True, "url": url, "applied": False, "saved": False})
+        self.assertEqual(
+            json.loads(body),
+            {"ok": True, "url": url, "applied": False, "saved": False, "dismissed": False},
+        )
         self.assertNotIn("Python engineer 14", self.page("/saved"))
 
         # Unknown listing returns 404 JSON
@@ -642,11 +660,11 @@ class WorkspaceTests(unittest.TestCase):
             store.refresh("remote-feed", remote_jobs)
 
         html = self.page("/remote?sort=newest")
-        # Navigation order: Jobs, Internships, Remote, Paid Work, Saved, Sources
+        # Navigation order: Jobs, Internships, Remote, Paid Work, Applied, Sources
         nav_labels = re.findall(r'<nav aria-label="Workspace">(.*?)</nav>', html)[0]
         self.assertEqual(
             re.findall(r">([^<]+)</a>", nav_labels),
-            ["Jobs", "Internships", "Remote", "Paid Work", "Saved", "Sources"],
+            ["Jobs", "Internships", "Remote", "Paid Work", "Applied", "Sources"],
         )
         self.assertIn('href="/remote" aria-current="page"', html)
         self.assertIn("Remote AI Intern", html)
@@ -782,6 +800,11 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn('<span class="saved-status saved">Saved</span>', unsaved_html)
         self.assertIn('<button name="saved" value="1" aria-pressed="false">Save listing</button>', unsaved_html)
         self.assertIn('<button name="applied" value="1" aria-pressed="false">Mark applied</button>', unsaved_html)
+        self.assertIn('<form action="/dismiss" method="post">', unsaved_html)
+        self.assertIn(
+            '<button class="remove-listing" name="dismissed" value="1" aria-label="Remove listing">Remove</button>',
+            unsaved_html,
+        )
 
         self.assertEqual(self.request("/save", {"url": url, "saved": "1"})[0], 303)
         saved_html = self.page("/jobs?q=Python+engineer+14")
@@ -794,7 +817,8 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('<button name="applied" value="1" aria-pressed="false">Mark applied</button>', saved_html)
 
         self.assertEqual(self.request("/applied", {"url": url, "applied": "1"})[0], 303)
-        applied_html = self.page("/jobs?q=Python+engineer+14")
+        self.assertNotIn(f'data-url="{url}"', self.page("/jobs?q=Python+engineer+14"))
+        applied_html = self.page("/saved?q=Python+engineer+14")
         self.assertIn('<span class="applied-status current">Applied</span>', applied_html)
         self.assertIn('<span class="saved-status saved">Saved</span>', applied_html)
         self.assertIn(
@@ -905,6 +929,184 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("Applied AI Engineer", paid_html)
         self.assertNotIn("Web Developer | $15/hr", paid_html)
 
+    def test_applied_listings_move_exclusively_to_applied_section_and_undo_restores(self):
+        with self.product.store() as store:
+            store.refresh("applied-routing-feed", [
+                dict(
+                    url=JOB + "move-contract",
+                    title="Moveable Remote Contract AI",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    location="Remote - Worldwide",
+                    pay="$75/hr",
+                    published_at="2026-12-08T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "move-intern",
+                    title="Moveable Remote ML Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    location="Remote - Worldwide",
+                    published_at="2026-12-08T11:00:00Z",
+                ),
+            ])
+
+        # Before marking applied, each listing appears in its normal sections.
+        for route in ("/", "/jobs", "/remote", "/paid-work"):
+            self.assertIn("Moveable Remote Contract AI", self.page(f"{route}?q=Moveable+Remote+Contract+AI"))
+        for route in ("/", "/internships", "/remote"):
+            self.assertIn("Moveable Remote ML Intern", self.page(f"{route}?q=Moveable+Remote+ML+Intern"))
+
+        # Mark both applied.
+        self.assertEqual(self.request("/applied", {"url": JOB + "move-contract", "applied": "1"})[0], 303)
+        self.assertEqual(self.request("/applied", {"url": JOB + "move-intern", "applied": "1"})[0], 303)
+
+        # Excluded from every normal view.
+        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work"):
+            html = self.page(f"{route}?q=Moveable+Remote")
+            self.assertNotIn("Moveable Remote Contract AI", html)
+            self.assertNotIn("Moveable Remote ML Intern", html)
+
+        # Present in /saved (labeled Applied).
+        applied_page = self.page("/saved")
+        self.assertIn("<h1>Applied</h1>", applied_page)
+        self.assertIn('<a href="/saved" aria-current="page">Applied</a>', applied_page)
+        self.assertIn("Moveable Remote Contract AI", applied_page)
+        self.assertIn("Moveable Remote ML Intern", applied_page)
+
+        # Undoing applied restores listings to normal views.
+        self.assertEqual(self.request("/applied", {"url": JOB + "move-contract", "applied": "0"})[0], 303)
+        self.assertEqual(self.request("/applied", {"url": JOB + "move-intern", "applied": "0"})[0], 303)
+        for route in ("/", "/jobs", "/remote", "/paid-work"):
+            self.assertIn("Moveable Remote Contract AI", self.page(f"{route}?q=Moveable+Remote+Contract+AI"))
+        for route in ("/", "/internships", "/remote"):
+            self.assertIn("Moveable Remote ML Intern", self.page(f"{route}?q=Moveable+Remote+ML+Intern"))
+
+    def test_applied_route_redirects_to_saved(self):
+        status, headers, _ = self.request("/applied")
+        self.assertEqual(status, 302)
+        self.assertIn("Location: /saved", headers)
+
+        status, headers, _ = self.request("/applied?q=Python&applied=applied")
+        self.assertEqual(status, 302)
+        self.assertIn("Location: /saved?q=Python&applied=applied", headers)
+
+    def test_dismiss_endpoint_persistence_csrf_and_restore(self):
+        url = JOB + "dismiss-target"
+        with self.product.store() as store:
+            store.refresh("dismiss-feed", [
+                dict(
+                    url=url,
+                    title="Dismissable Paid AI Role",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    location="Remote - Worldwide",
+                    pay="$65/hr",
+                    published_at="2026-12-09T10:00:00Z",
+                ),
+            ])
+            store.set_saved(url, True)
+
+        # Cross-origin POST /dismiss is rejected with 403.
+        status, _, _ = self.request(
+            "/dismiss",
+            {"url": url, "dismissed": "1"},
+            origin="https://evil.example.org",
+            accept="application/json",
+        )
+        self.assertEqual(status, 403)
+        self.assertIn("Dismissable Paid AI Role", self.page("/?q=Dismissable+Paid+AI+Role"))
+
+        # Invalid dismissed flag returns 400.
+        status, _, _ = self.request("/dismiss", {"url": url, "dismissed": "2"}, accept="application/json")
+        self.assertEqual(status, 400)
+
+        # Unknown URL returns 404 JSON.
+        status, _, body = self.request(
+            "/dismiss",
+            {"url": JOB + "no-such-listing", "dismissed": "1"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 404)
+        self.assertFalse(json.loads(body)["ok"])
+
+        # Standard form POST /dismiss returns 303 and hides from all views including /saved.
+        status, headers, _ = self.request(
+            "/dismiss",
+            {"url": url, "dismissed": "1", "return_to": "/jobs?q=Dismissable"},
+        )
+        self.assertEqual(status, 303)
+        self.assertIn("Location: /jobs?q=Dismissable", headers)
+        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work", "/saved"):
+            self.assertNotIn("Dismissable Paid AI Role", self.page(f"{route}?q=Dismissable"))
+
+        # Dismissed status persists across source refresh.
+        with self.product.store() as store:
+            store.refresh("dismiss-feed", [
+                dict(
+                    url=url,
+                    title="Dismissable Paid AI Role Refreshed",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    location="Remote - Worldwide",
+                    pay="$70/hr",
+                    published_at="2026-12-09T10:00:00Z",
+                ),
+            ])
+        for route in ("/", "/jobs", "/remote", "/paid-work", "/saved"):
+            self.assertNotIn("Dismissable Paid AI Role Refreshed", self.page(f"{route}?q=Dismissable"))
+
+        # JSON POST /dismiss with dismissed=0 restores the listing.
+        status, headers, body = self.request(
+            "/dismiss",
+            {"url": url, "dismissed": "0"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertIn("Content-Type: application/json", headers)
+        self.assertEqual(
+            json.loads(body),
+            {"ok": True, "url": url, "applied": False, "saved": True, "dismissed": False},
+        )
+        self.assertIn("Dismissable Paid AI Role Refreshed", self.page("/jobs?q=Dismissable"))
+        self.assertIn("Dismissable Paid AI Role Refreshed", self.page("/saved?q=Dismissable"))
+
+        # JSON POST /dismiss with dismissed=1 returns JSON with dismissed=True and hides again.
+        status, _, body = self.request(
+            "/dismiss",
+            {"url": url, "dismissed": "1"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(body),
+            {"ok": True, "url": url, "applied": False, "saved": True, "dismissed": True},
+        )
+        self.assertNotIn("Dismissable Paid AI Role Refreshed", self.page("/saved"))
+
+    def test_application_status_filter_only_on_applied_section(self):
+        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work"):
+            html = self.page(route)
+            self.assertNotIn('<select name="applied">', html)
+            self.assertNotIn("Application status", html)
+
+        saved_html = self.page("/saved")
+        self.assertIn('<label>Application status<select name="applied">', saved_html)
+
+        url = JOB + "14"
+        self.assertEqual(self.request("/applied", {"url": url, "applied": "1"})[0], 303)
+        only_applied = self.page("/saved?applied=applied")
+        self.assertIn("Python engineer 14", only_applied)
+        self.assertNotIn("Expired bookmark", only_applied)
+
+        only_not_applied = self.page("/saved?applied=not-applied")
+        self.assertIn("Expired bookmark", only_not_applied)
+        self.assertNotIn("Python engineer 14", only_not_applied)
+
 
 @unittest.skipUnless(os.environ.get("WORKSPACE_CHROMIUM") == "1", "opt in with WORKSPACE_CHROMIUM=1")
 class ChromiumWorkspaceTests(unittest.TestCase):
@@ -942,7 +1144,7 @@ class ChromiumWorkspaceTests(unittest.TestCase):
                 "button", name="Save listing"
             ).click()
             expect(page.locator("#workspace-toast")).to_be_visible()
-            page.get_by_role("link", name="Saved", exact=True).click()
+            page.get_by_role("link", name="Applied", exact=True).click()
             card = page.locator(".listing").filter(has_text="Python engineer 00")
             expect(card.get_by_text("Not applied", exact=True)).to_be_visible()
             card.get_by_text("Fit details", exact=False).click()
@@ -999,17 +1201,39 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             expect(second_card).to_have_attribute("data-selected", "1")
             expect(first_card).not_to_have_attribute("data-selected", "1")
 
-            # Mark applied updates both Applied and Saved visual cues & toast in-place without reload
-            first_card.get_by_role("button", name="Mark applied").click()
-            expect(first_card.get_by_role("button", name="Undo applied")).to_be_visible()
-            expect(first_card.get_by_role("button", name="Undo applied")).to_have_attribute("aria-pressed", "true")
+            # Save listing updates Saved visual cues & toast in-place without reload
+            first_url = first_card.get_attribute("data-url")
+            first_card.get_by_role("button", name="Save listing").click()
             expect(first_card.get_by_role("button", name="Remove saved listing")).to_be_visible()
             expect(first_card.get_by_role("button", name="Remove saved listing")).to_have_attribute(
                 "aria-pressed", "true"
             )
-            expect(first_card.locator(".applied-status")).to_have_text("Applied")
             expect(first_card.locator(".saved-status.saved")).to_have_text("Saved")
             expect(page.locator("#workspace-toast")).to_be_visible()
+            self.assertTrue(page.evaluate("window.__noReload === true"))
+
+            # Mark applied removes card immediately from /jobs and shows Undo toast
+            first_card.get_by_role("button", name="Mark applied").click()
+            expect(page.locator(f'.listing[data-url="{first_url}"]')).to_have_count(0)
+            expect(page.locator("#workspace-toast .toast-message")).to_have_text("Moved to Applied.")
+            expect(page.locator("#workspace-toast .toast-undo")).to_be_visible()
+            self.assertTrue(page.evaluate("window.__noReload === true"))
+
+            # Undo in toast restores the card to /jobs without reload
+            page.locator("#workspace-toast .toast-undo").click()
+            restored_card = page.locator(f'.listing[data-url="{first_url}"]')
+            expect(restored_card).to_have_count(1)
+            expect(restored_card.get_by_role("button", name="Mark applied")).to_be_visible()
+            expect(page.locator("#page-status")).to_have_text("Application status cleared.")
+            self.assertTrue(page.evaluate("window.__noReload === true"))
+
+            # Remove button dismisses card immediately and Undo toast restores it
+            restored_card.get_by_role("button", name="Remove listing").click()
+            expect(page.locator(f'.listing[data-url="{first_url}"]')).to_have_count(0)
+            expect(page.locator("#workspace-toast .toast-message")).to_have_text("Listing removed.")
+            page.locator("#workspace-toast .toast-undo").click()
+            expect(page.locator(f'.listing[data-url="{first_url}"]')).to_have_count(1)
+            expect(page.locator("#workspace-toast .toast-message")).to_have_text("Listing restored.")
             self.assertTrue(page.evaluate("window.__noReload === true"))
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))
 

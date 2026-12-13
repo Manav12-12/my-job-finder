@@ -147,16 +147,28 @@ def test_application_tracking_persists_across_refresh_and_restart(harness):
     page.goto(harness.address)
     job = page.locator("#listing-results").get_by_role("article")
     job.get_by_role("button", name="Mark applied").click()
+    expect(job).to_have_count(0)
+    expect(page.locator("#workspace-toast")).to_contain_text("Moved to Applied.")
+
+    page.get_by_role("link", name="Applied", exact=True).click()
+    expect(job.get_by_role("link", name="Machine Learning Intern")).to_be_visible()
     expect(job.get_by_role("button", name="Undo applied")).to_be_visible()
 
     DeterministicFeed.title = "Machine Learning Intern II"
+    page.goto(harness.address)
     page.get_by_role("button", name="Refresh sources").click()
+    expect(page.get_by_text("Sources refreshed.")).to_be_visible()
+    expect(job).to_have_count(0)
+
+    page.get_by_role("link", name="Applied", exact=True).click()
     expect(job.get_by_role("link", name="Machine Learning Intern II")).to_be_visible()
     expect(job.get_by_role("button", name="Undo applied")).to_be_visible()
 
     harness.start_server()
     page.goto(harness.address)
     job = page.locator("#listing-results").get_by_role("article")
+    expect(job).to_have_count(0)
+    page.get_by_role("link", name="Applied", exact=True).click()
     expect(job.get_by_role("link", name="Machine Learning Intern II")).to_be_visible()
     expect(job.get_by_role("button", name="Undo applied")).to_be_visible()
     expect(page.get_by_label("Resume text")).to_have_value("Python")

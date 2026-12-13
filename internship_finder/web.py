@@ -79,7 +79,7 @@ VIEWS = {
     "/internships": "Internships",
     "/remote": "Remote",
     "/paid-work": "Paid Work",
-    "/saved": "Saved",
+    "/saved": "Applied",
     "/sources": "Sources",
 }
 INTERNSHIP_TYPES = {"internship", "apprenticeship"}
@@ -419,6 +419,10 @@ def listing(job, resume, target, now):
           {return_field(target)}<input type="hidden" name="url" value="{url}">
           <button{cls} name="{field}" value="{int(not value)}" aria-pressed="{pressed}">{negative if value else positive}</button>
         </form>""")
+    actions.append(f"""<form action="/dismiss" method="post">
+          {return_field(target)}<input type="hidden" name="url" value="{url}">
+          <button class="remove-listing" name="dismissed" value="1" aria-label="Remove listing">Remove</button>
+        </form>""")
     return f"""
 <article class="listing" data-url="{url}" data-applied="{int(bool(job['applied']))}" data-saved="{int(bool(job['saved']))}">
   <div class="tags">{badges}</div>
@@ -574,10 +578,12 @@ def _matches_search(job, groups, excluded):
 
 def catalog_section(jobs, resume, path, query, now):
     jobs = dedupe_listings(jobs)
+    jobs = [job for job in jobs if not job.get("dismissed")]
     if path != "/saved":
         jobs = [
             job for job in jobs
-            if (job.get("expires_at") is None or job["expires_at"] > now)
+            if not job.get("applied")
+            and (job.get("expires_at") is None or job["expires_at"] > now)
             and not is_non_listing_post(job)
             and not (
                 (job["stale"] or job.get("expires_at") is None)
@@ -605,7 +611,10 @@ def catalog_section(jobs, resume, path, query, now):
             and is_remote_listing(job)
             and matches_pay(job, "paid")
         ]
-    selected = {key: query.get(key, [""])[0] for key in FILTERS}
+    active_filters = FILTERS if path == "/saved" else {
+        key: label for key, label in FILTERS.items() if key != "applied"
+    }
+    selected = {key: query.get(key, [""])[0] for key in active_filters}
     selected["employment"] = employment_group(selected["employment"])
     sort = query.get("sort", [DEFAULT_SORT])[0] or DEFAULT_SORT
     if sort not in SORT_OPTIONS:
@@ -631,7 +640,7 @@ def catalog_section(jobs, resume, path, query, now):
         "pay": PAY_FILTER_OPTIONS,
     }
     controls = []
-    for key, label in FILTERS.items():
+    for key, label in active_filters.items():
         if key in ordered_options:
             values = list(ordered_options[key])
             if selected[key] and selected[key] not in values:
@@ -816,6 +825,13 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 target = "/internships"
             self.respond(HTTPStatus.FOUND, location=target)
             return
+        if path == "/applied":
+            try:
+                target = form_destination("/saved?" + query)
+            except ValueError:
+                target = "/saved"
+            self.respond(HTTPStatus.FOUND, location=target)
+            return
         assets = {
             "/assets/workspace.css": ("workspace.css", "text/css"),
             "/assets/workspace.js": ("workspace.js", "text/javascript"),
@@ -864,7 +880,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 or self.headers.get_all("Origin", []) != [f"http://{self.headers['Host']}"]):
             self.respond(HTTPStatus.FORBIDDEN, "Invalid Host or Origin")
             return
-        if self.path not in {"/applied", "/save", "/resume", "/refresh"}:
+        if self.path not in {"/applied", "/save", "/dismiss", "/resume", "/refresh"}:
             self.respond(HTTPStatus.NOT_FOUND, "Page not found")
             return
 
@@ -874,13 +890,17 @@ class CatalogHandler(BaseHTTPRequestHandler):
         try:
             fields = self.parse_form()
             location = form_destination(fields.get("return_to", "/sources" if self.path == "/refresh" else "/"))
-            if self.path in {"/applied", "/save"}:
-                field = "applied" if self.path == "/applied" else "saved"
+            if self.path in {"/applied", "/save", "/dismiss"}:
+                field = {"/applied": "applied", "/save": "saved", "/dismiss": "dismissed"}[self.path]
                 if fields[field] not in {"0", "1"}:
                     raise ValueError("Invalid listing state")
                 value = fields[field] == "1"
                 with product.store() as store:
-                    update = store.set_applied if field == "applied" else store.set_saved
+                    update = {
+                        "applied": store.set_applied,
+                        "saved": store.set_saved,
+                        "dismissed": store.set_dismissed,
+                    }[field]
                     update(fields["url"], value)
                     state = store.get_job_state(fields["url"])
                 if state is None:
@@ -897,6 +917,7 @@ class CatalogHandler(BaseHTTPRequestHandler):
                         "url": state["url"],
                         "applied": state["applied"],
                         "saved": state["saved"],
+                        "dismissed": state["dismissed"],
                     }
             elif self.path == "/resume":
                 product.save_resume(fields["resume"])
