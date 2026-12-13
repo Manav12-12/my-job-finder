@@ -54,6 +54,8 @@ def main():
                     page.goto(address)
                     job = page.locator("#listing-results").get_by_role("article")
                     if restart:
+                        expect(job).to_have_count(0)
+                        page.get_by_role("link", name="Applied", exact=True).click()
                         expect(job.get_by_role("link", name="Machine Learning Intern II")).to_be_visible()
                         expect(job.get_by_role("button", name="Undo applied")).to_be_visible()
                         expect(page.get_by_label("Resume text")).to_have_value("Python")
@@ -71,12 +73,16 @@ def main():
                     expect(job.get_by_text("sql", exact=True)).to_be_visible()
                     expect(job.get_by_text("docker", exact=True)).to_be_visible()
                     job.get_by_role("button", name="Mark applied").click()
-                    expect(job.get_by_role("button", name="Undo applied")).to_be_visible()
+                    expect(job).to_have_count(0)
+                    expect(page.locator("#workspace-toast")).to_contain_text("Moved to Applied.")
                     result = page.request.post(address + "/resume", headers={"Origin": "https://example.org"},
                                                form={"resume": "forged"})
                     assert result.status == 403, result.status
                     Feed.title = "Machine Learning Intern II"
                     page.get_by_role("button", name="Refresh sources").click()
+                    expect(page.get_by_text("Sources refreshed.")).to_be_visible()
+                    expect(job).to_have_count(0)
+                    page.get_by_role("link", name="Applied", exact=True).click()
                     expect(job.get_by_role("link", name=Feed.title)).to_be_visible()
                     expect(job.get_by_role("button", name="Undo applied")).to_be_visible()
                     if len(sys.argv) > 2:

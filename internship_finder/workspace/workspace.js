@@ -54,7 +54,7 @@ function buildFilterUrl(form) {
   return query ? `${action}?${query}` : action;
 }
 
-function showToast(message, variant = "neutral") {
+function showToast(message, variant = "neutral", { undoLabel = "", onUndo = null, durationMs = null } = {}) {
   if (!message || !document.body) return;
   let toast = document.querySelector("#workspace-toast");
   if (!toast) {
@@ -65,13 +65,41 @@ function showToast(message, variant = "neutral") {
     document.body.append(toast);
   }
   toast.dataset.variant = variant;
-  toast.textContent = message;
+  toast.replaceChildren();
+
+  const msgSpan = document.createElement("span");
+  msgSpan.className = "toast-message";
+  msgSpan.textContent = message;
+  toast.append(msgSpan);
+
+  const hasUndo = typeof onUndo === "function";
+  if (hasUndo) {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "toast-undo";
+    undoBtn.textContent = undoLabel || "Undo";
+    undoBtn.addEventListener("click", () => {
+      undoBtn.disabled = true;
+      if (toastTimer !== null) {
+        clearTimeout(toastTimer);
+        toastTimer = null;
+      }
+      toast.classList.remove("is-visible");
+      toast.classList.remove("has-action");
+      onUndo();
+    });
+    toast.append(undoBtn);
+  }
+
+  toast.classList.toggle("has-action", hasUndo);
   toast.classList.add("is-visible");
   if (toastTimer !== null) clearTimeout(toastTimer);
+  const timeout = typeof durationMs === "number" && durationMs > 0 ? durationMs : hasUndo ? 6000 : 3500;
   toastTimer = window.setTimeout(() => {
     toast.classList.remove("is-visible");
+    toast.classList.remove("has-action");
     toastTimer = null;
-  }, 3500);
+  }, timeout);
 }
 
 function selectListingCard(card) {
@@ -126,6 +154,54 @@ function showEmptyIfNeeded(section) {
   results.after(empty);
 }
 
+function captureCardPosition(card) {
+  return {
+    parent: card.parentElement,
+    nextSibling: card.nextElementSibling,
+    section: card.closest("#listings-section"),
+  };
+}
+
+function clearCardSelection(card) {
+  delete card.dataset.selected;
+  card.classList.remove("is-selected");
+  card.querySelector(".selected-indicator")?.remove();
+}
+
+function restoreCard(card, position, state, actionPath) {
+  const parent = position?.parent;
+  if (parent && parent.isConnected) {
+    const nextSibling = position.nextSibling;
+    if (nextSibling && nextSibling.parentElement === parent) {
+      parent.insertBefore(card, nextSibling);
+    } else {
+      parent.append(card);
+    }
+    const emptyPanel = parent.nextElementSibling;
+    if (emptyPanel && emptyPanel.matches("p.panel")) {
+      emptyPanel.remove();
+    }
+  }
+  updateCardState(card, state, actionPath);
+}
+
+async function postListingUpdate(actionPath, fields) {
+  const body = fields instanceof URLSearchParams ? fields : new URLSearchParams(fields);
+  const response = await fetch(actionPath, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    body: body.toString(),
+    keepalive: true,
+  });
+  if (!response.ok) throw new Error("Listing update failed");
+  const data = await response.json();
+  if (!data.ok) throw new Error("Listing update rejected");
+  return data;
+}
+
 function setNotice(message) {
   const main = document.querySelector("main#workspace");
   if (!main) return;
@@ -157,6 +233,7 @@ function syncFilterControls(form, params) {
 function updateCardState(card, state, actionPath) {
   const applied = Boolean(state.applied);
   const saved = Boolean(state.saved);
+  const dismissed = Boolean(state.dismissed);
   card.dataset.applied = applied ? "1" : "0";
   card.dataset.saved = saved ? "1" : "0";
 
@@ -196,17 +273,85 @@ function updateCardState(card, state, actionPath) {
     }
   }
 
+  const section = card.closest("#listings-section");
+  const status = getStatus();
+  const listingUrl = state.url || card.dataset.url;
+
+  if (actionPath === "/dismiss") {
+    if (dismissed) {
+      const position = captureCardPosition(card);
+      const hadFocus = card.contains(document.activeElement);
+      clearCardSelection(card);
+      card.remove();
+      showEmptyIfNeeded(section);
+      if (hadFocus && status) status.focus();
+      const message = "Listing removed.";
+      if (status) status.textContent = message;
+      showToast(message, "removed", {
+        undoLabel: "Undo",
+        onUndo: async () => {
+          try {
+            const restored = await postListingUpdate("/dismiss", {
+              url: listingUrl,
+              dismissed: "0",
+            });
+            restoreCard(card, position, restored, "/dismiss");
+          } catch {
+            const err = "Could not restore listing. Try again.";
+            const liveStatus = getStatus();
+            if (liveStatus) liveStatus.textContent = err;
+            showToast(err, "error");
+          }
+        },
+      });
+      return;
+    }
+    pulseCardUpdated(card);
+    const message = "Listing restored.";
+    if (status) status.textContent = message;
+    showToast(message, "neutral");
+    return;
+  }
+
+  if (actionPath === "/applied" && applied && window.location.pathname !== "/saved") {
+    const position = captureCardPosition(card);
+    const hadFocus = card.contains(document.activeElement);
+    clearCardSelection(card);
+    card.remove();
+    showEmptyIfNeeded(section);
+    if (hadFocus && status) status.focus();
+    const message = "Moved to Applied.";
+    if (status) status.textContent = message;
+    showToast(message, "applied", {
+      undoLabel: "Undo",
+      onUndo: async () => {
+        try {
+          const undone = await postListingUpdate("/applied", {
+            url: listingUrl,
+            applied: "0",
+          });
+          restoreCard(card, position, undone, "/applied");
+        } catch {
+          const err = "Could not update listing. Try again.";
+          const liveStatus = getStatus();
+          if (liveStatus) liveStatus.textContent = err;
+          showToast(err, "error");
+        }
+      },
+    });
+    return;
+  }
+
   const params = new URLSearchParams(window.location.search);
-  const activeApplied = params.get("applied") || "";
-  const removeForSavedView = window.location.pathname === "/saved" && !saved;
+  const activeApplied = window.location.pathname === "/saved" ? (params.get("applied") || "") : "";
+  const removeForSavedView = window.location.pathname === "/saved" && !saved && !applied;
   const removeForAppliedFilter =
     (activeApplied === "applied" && !applied) ||
     (activeApplied === "not-applied" && applied);
-  const section = card.closest("#listings-section");
-  const status = getStatus();
 
   if (removeForSavedView || removeForAppliedFilter) {
     const hadFocus = card.contains(document.activeElement);
+    clearCardSelection(card);
     card.remove();
     showEmptyIfNeeded(section);
     if (hadFocus && status) status.focus();
@@ -335,18 +480,7 @@ async function handleListingAction(form, card, submitter) {
   if (button) button.setAttribute("aria-disabled", "true");
 
   try {
-    const response = await fetch(actionPath, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/x-www-form-urlencoded",
-      },
-      body: body.toString(),
-      keepalive: true,
-    });
-    if (!response.ok) throw new Error("Listing update failed");
-    const data = await response.json();
-    if (!data.ok) throw new Error("Listing update rejected");
+    const data = await postListingUpdate(actionPath, body);
     updateCardState(card, data, actionPath);
   } catch {
     const message = "Could not update listing. Try again.";
@@ -550,7 +684,7 @@ document.addEventListener("submit", (event) => {
   }
 
   const actionPath = form.getAttribute("action");
-  if (actionPath === "/applied" || actionPath === "/save") {
+  if (actionPath === "/applied" || actionPath === "/save" || actionPath === "/dismiss") {
     const card = form.closest(".listing");
     if (card) {
       event.preventDefault();
