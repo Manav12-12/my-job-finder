@@ -3,11 +3,18 @@ import tempfile
 import unittest
 from io import BytesIO
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
 
 from internship_finder.classify import pay_info
-from internship_finder.sources import _is_low_quality, fetch
+from internship_finder.sources import (
+    INTERNSHALA_DEFAULT_CATEGORIES,
+    _extract_project_budget,
+    _is_low_quality,
+    _read_himalayas,
+    fetch,
+)
 from internship_finder.web import Product, source_name
 
 
@@ -711,7 +718,6 @@ class SourcesTest(unittest.TestCase):
             "reddit:internships",
             "hackernews:hiring",
             "hackernews:freelancer",
-            "mastodon:hachyderm.io:hiring",
             "mastodon:mastodon.social:hiring",
             "mastodon:mastodon.social:remotejobs",
             "mastodon:mastodon.social:freelance",
@@ -724,6 +730,8 @@ class SourcesTest(unittest.TestCase):
             "simplify_newgrad:SimplifyJobs New Grad",
         }
         self.assertTrue(expected_new_sources.issubset(set(names)))
+        mastodon_sources = [name for name in names if name.startswith("mastodon:")]
+        self.assertGreaterEqual(len(mastodon_sources), 3)
 
     def test_freelancer_adapter_parses_software_projects_and_budgets(self):
         payload = {"status": "success", "result": {"projects": [
@@ -937,7 +945,7 @@ class SourcesTest(unittest.TestCase):
             },
             {
                 "subreddit": "webdevjobs",
-                "title": "[Hiring] Web Developer — Webflow, WordPress & JavaScript | $15/hr",
+                "title": "[Hiring] Web Developer - Webflow, WordPress & JavaScript | $15/hr",
                 "permalink": "/r/webdevjobs/comments/s2/portfolio/",
                 "selftext": "I turn Figma designs into responsive websites.\nPortfolio: https://example.dev/\nDM me your project details.",
                 "link_flair_text": "Hiring",
@@ -1036,6 +1044,576 @@ class SourcesTest(unittest.TestCase):
         self.assertNotIn(URL + "/ai-mkt", by_url)
         self.assertNotIn(URL + "/bio", by_url)
         self.assertNotIn(URL + "/retail", by_url)
+
+    def test_rippling_adapter_supports_list_items_and_jobs_payloads(self):
+        list_payload = [
+            {
+                "name": "Machine Learning Intern",
+                "url": "https://ats.rippling.com/acme/jobs/1",
+                "workLocation": {"label": "Remote - India"},
+                "department": {"label": "AI Research"},
+                "publishedAt": "2026-12-10T08:00:00Z",
+            },
+            {
+                "name": "Software Engineer",
+                "url": "https://ats.rippling.com/acme/jobs/2",
+                "workLocation": {"label": "Remote - India"},
+                "department": {"label": "Platform"},
+                "employmentType": "Full-Time",
+            },
+            {
+                "name": "Software Engineer Intern",
+                "url": "https://ats.rippling.com/acme/jobs/3",
+                "workLocation": {"label": "Hybrid - Bengaluru"},
+                "department": {"label": "Core Engineering"},
+            },
+        ]
+        jobs, calls = self.fetch_rows("rippling", [list_payload], board="acme", company="Acme")
+        self.assertEqual(
+            calls[0].args[0].full_url,
+            "https://api.rippling.com/platform/api/ats/v1/board/acme/jobs",
+        )
+        self.assertEqual(
+            [(j["title"], j["company"], j["category"], j["eligibility"], j["employment"], j["description"], j["published_at"])
+             for j in jobs],
+            [
+                ("Machine Learning Intern", "Acme", "machine-learning", "india", "internship", "Department: AI Research", "2026-12-10T08:00:00Z"),
+                ("Software Engineer Intern", "Acme", "software", "bengaluru-hybrid", "internship", "Department: Core Engineering", None),
+            ],
+        )
+        self.assertEqual(source_name({"type": "rippling", "board": "acme", "company": "Acme"}), "rippling:acme")
+
+        items_payload = {"items": [{
+            "name": "Application Security Intern",
+            "url": "https://ats.rippling.com/acme/jobs/4",
+            "workLocation": {"label": "Remote - Worldwide"},
+            "description": "Audit web services.",
+        }]}
+        items_jobs, _ = self.fetch_rows("rippling", [items_payload], board="acme", company="Acme")
+        self.assertEqual(len(items_jobs), 1)
+        self.assertEqual(items_jobs[0]["category"], "cybersecurity")
+        self.assertEqual(items_jobs[0]["eligibility"], "worldwide")
+        self.assertEqual(items_jobs[0]["description"], "Audit web services.")
+
+        jobs_payload = {"jobs": [{
+            "name": "MLOps Contractor",
+            "url": "https://ats.rippling.com/acme/jobs/5",
+            "workLocation": {"label": "Remote"},
+            "department": {"label": "Infrastructure"},
+        }]}
+        wrapped_jobs, _ = self.fetch_rows("rippling", [jobs_payload], board="acme", company="Acme")
+        self.assertEqual(len(wrapped_jobs), 1)
+        self.assertEqual(wrapped_jobs[0]["employment"], "contract")
+
+    def test_new_rss_feeds_parse_titles_companies_and_pubdates(self):
+        nodesk_rss = """<rss version="2.0"><channel><item>
+            <title>Machine Learning Intern at NoDesk AI</title>
+            <link>https://nodesk.co/remote-jobs/ml-intern</link>
+            <description><![CDATA[<p>Work from anywhere in the world on NLP.</p>]]></description>
+            <pubDate>Thu, 10 Dec 2026 12:00:00 +0000</pubDate>
+        </item></channel></rss>"""
+        nodesk_jobs, calls = self.fetch_rows("nodesk", [nodesk_rss])
+        self.assertEqual(calls[0].args[0].full_url, "https://nodesk.co/remote-jobs/index.xml")
+        self.assertEqual(
+            [(j["title"], j["company"], j["category"], j["eligibility"], j["published_at"]) for j in nodesk_jobs],
+            [("Machine Learning Intern", "NoDesk AI", "machine-learning", "worldwide", "2026-12-10T12:00:00Z")],
+        )
+
+        collider_rss = """<rss version="2.0"><channel><item>
+            <title>Cybersecurity Analyst at Shield Labs</title>
+            <link>https://jobscollider.com/jobs/sec-1</link>
+            <description><![CDATA[<p>Threat detection role.</p>]]></description>
+            <pubDate>Fri, 11 Dec 2026 09:30:00 +0000</pubDate>
+            <location>Worldwide</location>
+        </item></channel></rss>"""
+        collider_jobs, calls = self.fetch_rows("jobscollider", [collider_rss])
+        self.assertEqual(calls[0].args[0].full_url, "https://jobscollider.com/remote-jobs.rss")
+        self.assertEqual(
+            [(j["title"], j["company"], j["category"], j["eligibility"], j["published_at"]) for j in collider_jobs],
+            [("Cybersecurity Analyst", "Shield Labs", "cybersecurity", "worldwide", "2026-12-11T09:30:00Z")],
+        )
+
+        cyber_rss = """<rss version="2.0"><channel>
+            <item>
+                <title>SecureCorp: Cloud Security Intern (Remote)</title>
+                <link>https://www.cybersecurityjobsite.com/job/1</link>
+                <description><![CDATA[<p>Work remotely from India on cloud security.</p>]]></description>
+                <pubDate>Sat, 12 Dec 2026 15:00:00 +0000</pubDate>
+            </item>
+            <item>
+                <title>BAE Systems: Cyber Security Engineer (SC CLEARED)</title>
+                <link>https://www.cybersecurityjobsite.com/job/2</link>
+                <description><![CDATA[<p>Remote role requiring SC clearance.</p>]]></description>
+                <pubDate>Sat, 12 Dec 2026 16:00:00 +0000</pubDate>
+            </item>
+        </channel></rss>"""
+        cyber_jobs, calls = self.fetch_rows("cybersecurityjobsite", [cyber_rss])
+        self.assertEqual(calls[0].args[0].full_url, "https://www.cybersecurityjobsite.com/jobsrss/")
+        self.assertEqual(
+            [(j["title"], j["company"], j["category"], j["eligibility"], j["published_at"]) for j in cyber_jobs],
+            [("Cloud Security Intern (Remote)", "SecureCorp", "cybersecurity", "india", "2026-12-12T15:00:00Z")],
+        )
+
+        foss_rss = """<rss version="2.0"><channel>
+            <item>
+                <title>[Contract] Python Security Engineer at OpenGuard</title>
+                <link>https://www.fossjobs.net/jobs/1</link>
+                <description><![CDATA[<p>Work from anywhere in the world on open-source AppSec.</p>]]></description>
+                <pubDate>Sun, 13 Dec 2026 10:00:00 +0000</pubDate>
+                <location>Remote</location>
+            </item>
+            <item>
+                <title>[Full-time] Linux Kernel Developer at KernelOrg</title>
+                <link>https://www.fossjobs.net/jobs/2</link>
+                <description><![CDATA[<p>Work from anywhere in the world.</p>]]></description>
+                <pubDate>Sun, 13 Dec 2026 11:00:00 +0000</pubDate>
+                <location>Remote</location>
+            </item>
+        </channel></rss>"""
+        foss_jobs, calls = self.fetch_rows("fossjobs", [foss_rss])
+        self.assertEqual(calls[0].args[0].full_url, "https://www.fossjobs.net/rss/all/")
+        self.assertEqual(
+            [(j["title"], j["company"], j["employment"], j["category"], j["published_at"]) for j in foss_jobs],
+            [("Python Security Engineer", "OpenGuard", "contract", "cybersecurity", "2026-12-13T10:00:00Z")],
+        )
+
+    def test_remotive_category_and_jobicy_industry_tag_params(self):
+        remotive_payload = {"jobs": [{
+            "title": TITLE,
+            "url": "https://remotive.com/remote-jobs/data/ml-intern-99",
+            "company_name": "DataLabs",
+            "candidate_required_location": "Worldwide",
+            "job_type": "internship",
+            "publication_date": "2026-12-14T10:00:00",
+        }]}
+        remotive_jobs, remotive_calls = self.fetch_rows("remotive", [remotive_payload], category="data")
+        self.assertEqual(len(remotive_jobs), 1)
+        self.assertEqual(
+            remotive_calls[0].args[0].full_url,
+            "https://remotive.com/api/remote-jobs?category=data",
+        )
+
+        jobicy_payload = {"jobs": [{
+            "jobTitle": "Cybersecurity Intern",
+            "url": "https://jobicy.com/jobs/999",
+            "companyName": "SecLabs",
+            "jobGeo": "Anywhere",
+            "jobType": ["Internship"],
+            "pubDate": "2026-12-14T12:00:00Z",
+        }]}
+        jobicy_jobs, jobicy_calls = self.fetch_rows(
+            "jobicy", [jobicy_payload], industry="data-science", tag="security"
+        )
+        self.assertEqual(len(jobicy_jobs), 1)
+        parsed = urlsplit(jobicy_calls[0].args[0].full_url)
+        query = parse_qs(parsed.query)
+        self.assertEqual(query["count"], ["100"])
+        self.assertEqual(query["industry"], ["data-science"])
+        self.assertEqual(query["tag"], ["security"])
+
+    def test_internshala_url_epoch_status_fallback_categories_and_pagination(self):
+        self.assertEqual(len(INTERNSHALA_DEFAULT_CATEGORIES), 17)
+        self.assertIn("work-from-home-machine-learning-internships", INTERNSHALA_DEFAULT_CATEGORIES)
+        self.assertIn("work-from-home-devops-internships", INTERNSHALA_DEFAULT_CATEGORIES)
+
+        page1_html = """
+        <div class="container-fluid individual_internship" data-href="/internship/detail/work-from-home-machine-learning-internship-at-acme-india1796479033">
+          <h2 class="job-internship-name">
+            <a class="job-title-href" href="/internship/detail/work-from-home-machine-learning-internship-at-acme-india1796479033">Machine Learning</a>
+          </h2>
+          <p class="company-name">Acme AI</p>
+          <div class="row-1-item locations"><span><a>Work from home</a></span></div>
+          <div class="row-1-item"><span class="stipend">₹ 20,000 /month</span></div>
+          <div class="status-info"><span>Actively hiring</span></div>
+          <div class="status-success"><span>5 days ago</span></div>
+          <div class="about_job"><div class="text">Train PyTorch models.</div></div>
+          <div class="job_skills"><div class="job_skill">Python</div></div>
+        </div>
+        """
+        page2_html = """
+        <div class="container-fluid individual_internship" data-href="/internship/detail/work-from-home-ml-no-epoch-at-beta">
+          <h2 class="job-internship-name">
+            <a class="job-title-href" href="/internship/detail/work-from-home-ml-no-epoch-at-beta">Deep Learning</a>
+          </h2>
+          <p class="company-name">Beta Labs</p>
+          <div class="row-1-item locations"><span><a>Work from home</a></span></div>
+          <div class="row-1-item"><span class="stipend">₹ 12,000 /month</span></div>
+          <div class="status-info"><span>Actively hiring</span></div>
+          <div class="status-success"><span>2 days ago</span></div>
+          <div class="about_job"><div class="text">Work on computer vision pipelines.</div></div>
+        </div>
+        """
+
+        requested_urls = []
+
+        def fake_urlopen(request, timeout=None):
+            requested_urls.append(request.full_url)
+            if request.full_url.endswith("/page-2/"):
+                return BytesIO(page2_html.encode())
+            return BytesIO(page1_html.encode())
+
+        fixed_now = 1_797_000_000
+        config = {
+            "sources": [{
+                "type": "internshala",
+                "company": "Internshala",
+                "categories": ["work-from-home-machine-learning-internships"],
+                "max_pages": 2,
+            }],
+            "http": {"max_pages": 5},
+        }
+        with patch("internship_finder.sources.urlopen", side_effect=fake_urlopen):
+            with patch("internship_finder.sources.time", return_value=fixed_now):
+                jobs = list(fetch(config))
+
+        self.assertEqual(
+            set(requested_urls),
+            {
+                "https://internshala.com/internships/work-from-home-machine-learning-internships/",
+                "https://internshala.com/internships/work-from-home-machine-learning-internships/page-2/",
+            },
+        )
+        self.assertEqual(len(jobs), 2)
+        # Card 1 uses exact UTC epoch 1796479033 from URL, NOT the '5 days ago' badge.
+        self.assertEqual(jobs[0]["published_at"], "2026-12-05T13:57:13Z")
+        # Card 2 has no URL epoch, so it falls back to the '2 days ago' status badge.
+        self.assertEqual(jobs[1]["published_at"], "2026-12-09T14:40:00Z")
+
+    def test_himalayas_429_retry_wait_capped_at_15_seconds(self):
+        err_60 = HTTPError(URL, 429, "Too Many Requests", {"Retry-After": "60"}, None)
+        with patch("internship_finder.sources._read", side_effect=err_60):
+            with patch("internship_finder.sources.sleep") as mock_sleep:
+                with self.assertRaises(HTTPError):
+                    _read_himalayas(URL, 10, 1024)
+        mock_sleep.assert_not_called()
+
+        err_10 = HTTPError(URL, 429, "Too Many Requests", {"Retry-After": "10"}, None)
+        with patch("internship_finder.sources._read", side_effect=[err_10, b'{"jobs": []}']):
+            with patch("internship_finder.sources.sleep") as mock_sleep:
+                body = _read_himalayas(URL, 10, 1024)
+        self.assertEqual(body, b'{"jobs": []}')
+        mock_sleep.assert_called_once_with(10)
+
+        err_no_hdr = HTTPError(URL, 429, "Too Many Requests", {}, None)
+        with patch("internship_finder.sources._read", side_effect=[err_no_hdr, b'{"jobs": []}']):
+            with patch("internship_finder.sources.sleep") as mock_sleep:
+                body = _read_himalayas(URL, 10, 1024)
+        self.assertEqual(body, b'{"jobs": []}')
+        mock_sleep.assert_called_once_with(15)
+
+    def test_project_budget_regex_does_not_backtrack_hourly_rates(self):
+        self.assertEqual(_extract_project_budget("Pay: $50 - $100/hr"), "")
+        self.assertEqual(_extract_project_budget("Compensation: $50-$100 per hour"), "")
+        self.assertEqual(_extract_project_budget("Paying $45/hr for React dev"), "")
+        self.assertEqual(_extract_project_budget("Offering $50 - $100 hourly"), "")
+        self.assertEqual(_extract_project_budget("$50 - $100/hr fixed"), "")
+        self.assertEqual(_extract_project_budget("Pay: $2,500/month"), "")
+        self.assertEqual(_extract_project_budget("Budget: $600"), "$600")
+        self.assertEqual(_extract_project_budget("Budget: $500 - $1,200"), "$500-$1,200")
+        self.assertEqual(_extract_project_budget("Budget: $1,500. Paid upon completion."), "$1,500")
+        self.assertEqual(_extract_project_budget("$800 - $1,500 fixed project"), "$800-$1,500")
+
+    def test_eligibility_blocks_title_geo_restrictions_clearance_and_itar(self):
+        rows = [
+            {
+                "title": "Security Consultant (Remote in VA, MD, PA, NC, DE, NJ, or DC)",
+                "company": "GuidePoint Security",
+                "url": URL + "/gp-states",
+                "location": "Remote",
+                "description": "Provide cloud security consulting.",
+            },
+            {
+                "title": "Detection Engineer (Anywhere in the U.S.)",
+                "company": "GuidePoint Security",
+                "url": URL + "/gp-us",
+                "location": "Remote",
+                "description": "Build threat detection rules.",
+            },
+            {
+                "title": "SOC Analyst - Mid-Atlantic Region",
+                "company": "GuidePoint Security",
+                "url": URL + "/gp-region",
+                "location": "Remote",
+                "description": "Monitor security alerts.",
+            },
+            {
+                "title": "Cyber Security Engineer (SC CLEARED)",
+                "company": "BAE Systems",
+                "url": URL + "/bae-sc",
+                "location": "Remote",
+                "description": "Protect critical infrastructure.",
+            },
+            {
+                "title": "Machine Learning Intern",
+                "company": "SpaceX",
+                "url": URL + "/spacex-itar",
+                "location": "Remote",
+                "description": "To conform to ITAR export regulations, applicant must be a U.S. citizen or US person.",
+            },
+            {
+                "title": "Machine Learning Intern (US Only)",
+                "company": "USLabs",
+                "url": URL + "/us-only",
+                "location": "Remote",
+                "description": "Build inference tools.",
+            },
+            {
+                "title": "Machine Learning Intern",
+                "company": "GlobalAI",
+                "url": URL + "/global-ok",
+                "location": "Remote - Worldwide",
+                "description": "Work from anywhere in the world. Benefits include 401(k) match (US only). No security clearance required.",
+            },
+        ]
+        default_jobs, _ = self.fetch_rows("json", [rows], url=URL, authorized=True)
+        self.assertEqual([j["url"] for j in default_jobs], [URL + "/global-ok"])
+        self.assertEqual(default_jobs[0]["eligibility"], "worldwide")
+
+        restricted_jobs, _ = self.fetch_rows(
+            "json", [rows], url=URL, authorized=True, filters={"eligibility": ["restricted"]}
+        )
+        self.assertEqual(
+            {j["url"] for j in restricted_jobs},
+            {
+                URL + "/gp-states",
+                URL + "/gp-us",
+                URL + "/gp-region",
+                URL + "/bae-sc",
+                URL + "/spacex-itar",
+                URL + "/us-only",
+            },
+        )
+
+    def test_generic_swe_intern_with_incidental_ai_mentions_stays_software(self):
+        rows = [
+            {
+                "title": "Software Engineer Intern",
+                "url": URL + "/swe-about-ml",
+                "location": "Remote",
+                "description": "About us: Acme builds logistics tools using machine learning. You will build React dashboards and REST APIs.",
+            },
+            {
+                "title": "Software Intern",
+                "url": URL + "/swe-exposure",
+                "location": "Remote",
+                "description": "Write Python backend services. Exposure to artificial intelligence concepts and machine learning models is a plus.",
+            },
+            {
+                "title": "Software Intern",
+                "url": URL + "/swe-real-ml",
+                "location": "Remote",
+                "description": "Build machine learning inference services for production workloads.",
+            },
+        ]
+        jobs, _ = self.fetch_rows("json", [rows], url=URL, authorized=True)
+        by_url = {j["url"]: j["category"] for j in jobs}
+        self.assertEqual(by_url[URL + "/swe-about-ml"], "software")
+        self.assertEqual(by_url[URL + "/swe-exposure"], "software")
+        self.assertEqual(by_url[URL + "/swe-real-ml"], "machine-learning")
+
+    def test_hackernews_employment_ignores_prior_internship_mentions(self):
+        hn_stories = {"hits": [{"objectID": "50900001", "title": "Ask HN: Who is hiring? (December 2026)"}]}
+        hn_comments = {"hits": [
+            {
+                "objectID": "50900010",
+                "parent_id": 50900001,
+                "author": "transcore_eng",
+                "created_at": "2026-12-10T12:00:00Z",
+                "comment_text": (
+                    "<p>TransCore | Senior Software Engineer | Remote (Worldwide) | Full-time</p>"
+                    "<p>Looking for 5+ years of Python experience (including co-ops and internships).</p>"
+                ),
+            },
+            {
+                "objectID": "50900011",
+                "parent_id": 50900001,
+                "author": "transcore_principal",
+                "created_at": "2026-12-10T12:05:00Z",
+                "comment_text": (
+                    "<p>TransCore | Principal Security Engineer | Remote (Worldwide)</p>"
+                    "<p>8+ years building cloud security systems, including co-ops and internships.</p>"
+                ),
+            },
+            {
+                "objectID": "50900012",
+                "parent_id": 50900001,
+                "author": "real_intern_host",
+                "created_at": "2026-12-10T12:10:00Z",
+                "comment_text": (
+                    "<p>Acme ML | Applied AI Team | Remote (Worldwide)</p>"
+                    "<p>We are offering a paid summer internship building ML inference pipelines.</p>"
+                ),
+            },
+        ], "nbPages": 1}
+        jobs, _ = self.fetch_rows(
+            "hackernews", [hn_stories, hn_comments],
+            mode="hiring",
+            filters={"employment": ["internship", "full-time", "unspecified"]},
+        )
+        by_id = {j["url"].rsplit("=", 1)[-1]: j["employment"] for j in jobs}
+        self.assertEqual(by_id["50900010"], "full-time")
+        self.assertEqual(by_id["50900011"], "unspecified")
+        self.assertEqual(by_id["50900012"], "internship")
+
+    def test_low_quality_ingestion_filters_ngo_ai_video_campus_and_gig_factories(self):
+        blocked_rows = [
+            {
+                "title": "Software Development Intern",
+                "company": "InAmigos Foundation",
+                "url": URL + "/ngo-1",
+                "location": "Remote",
+                "pay": "Unpaid",
+                "description": "Help with community outreach and social media.",
+            },
+            {
+                "title": "Python Intern",
+                "company": "Hope Welfare Foundation",
+                "url": URL + "/ngo-unpaid",
+                "location": "Remote",
+                "pay": "Unpaid",
+                "description": "Build internal Python scripts.",
+            },
+            {
+                "title": "Generative AI Video Intern",
+                "company": "MediaGen",
+                "url": URL + "/ai-video",
+                "location": "Remote",
+                "description": "Generate AI video reels.",
+            },
+            {
+                "title": "Growth Hacker Intern",
+                "company": "ViralCo",
+                "url": URL + "/growth",
+                "location": "Remote",
+                "description": "Run AI growth experiments.",
+            },
+            {
+                "title": "Course Developer Intern - Machine Learning",
+                "company": "EduSite",
+                "url": URL + "/course",
+                "location": "Remote",
+                "description": "Create ML curriculum.",
+            },
+            {
+                "title": "AI Hackathon 2026",
+                "company": "EventCo",
+                "url": URL + "/hack",
+                "location": "Remote",
+                "description": "Win prizes building AI apps.",
+            },
+            {
+                "title": "BITS Pilani Machine Learning Intern",
+                "company": "CampusLab",
+                "url": URL + "/bits",
+                "location": "Remote",
+                "description": "Research internship.",
+            },
+            {
+                "title": "IIT Delhi Cybersecurity Intern",
+                "company": "CampusLab",
+                "url": URL + "/iit",
+                "location": "Remote",
+                "description": "Security research.",
+            },
+            {
+                "title": "High School AI Intern",
+                "company": "YouthLab",
+                "url": URL + "/hs",
+                "location": "Remote",
+                "description": "Summer program.",
+            },
+            {"title": "Machine Learning Engineer", "company": "Micro1", "url": URL + "/micro1", "location": "Remote"},
+            {"title": "AI Research Engineer", "company": "Mercor", "url": URL + "/mercor", "location": "Remote"},
+            {"title": "AI Engineer", "company": "Outlier AI", "url": URL + "/outlier", "location": "Remote"},
+            {"title": "LLM Engineer", "company": "Turing", "url": URL + "/turing", "location": "Remote"},
+            {"title": "Cybersecurity Intern", "company": "Cloud Counselage", "url": URL + "/cc", "location": "Remote"},
+        ]
+        legit_rows = [
+            {
+                "title": "Machine Learning Intern",
+                "company": "Linux Foundation",
+                "url": URL + "/linux-ok",
+                "location": "Remote - Worldwide",
+                "pay": "$3,000/month",
+                "description": "Build open-source ML pipelines in Python.",
+            },
+            {
+                "title": "AI Research Intern",
+                "company": "The Alan Turing Institute",
+                "url": URL + "/alan-turing-ok",
+                "location": "Remote - Worldwide",
+                "description": "Research foundation models.",
+            },
+        ]
+        jobs, _ = self.fetch_rows("json", [blocked_rows + legit_rows], url=URL, authorized=True)
+        self.assertEqual([j["url"] for j in jobs], [URL + "/linux-ok", URL + "/alan-turing-ok"])
+
+    def test_max_age_days_filters_stale_dated_listings_and_keeps_undated(self):
+        rows = [
+            {
+                "title": "Machine Learning Intern",
+                "url": URL + "/fresh",
+                "location": "Remote",
+                "published_at": "2026-12-15T00:00:00Z",
+            },
+            {
+                "title": "Machine Learning Intern",
+                "url": URL + "/stale",
+                "location": "Remote",
+                "published_at": "2026-10-01T00:00:00Z",
+            },
+            {
+                "title": "Machine Learning Intern",
+                "url": URL + "/undated",
+                "location": "Remote",
+            },
+        ]
+        # Default (no max_age_days) keeps all three including stale 2026-10-01 listing.
+        all_jobs, _ = self.fetch_rows("json", [rows], url=URL, authorized=True)
+        self.assertEqual([j["url"] for j in all_jobs], [URL + "/fresh", URL + "/stale", URL + "/undated"])
+
+        # With max_age_days=30 at 2026-12-18T00:00:00Z (epoch 1797552000), stale dated listing is dropped.
+        fixed_now = 1_797_552_000
+        with patch("internship_finder.sources.time", return_value=fixed_now):
+            fresh_jobs, _ = self.fetch_rows(
+                "json", [rows], url=URL, authorized=True, filters={"max_age_days": 30}
+            )
+        self.assertEqual([j["url"] for j in fresh_jobs], [URL + "/fresh", URL + "/undated"])
+
+        # Himalayas source_updated_at is also checked when published_at is None.
+        hima_rows = [
+            {
+                "title": TITLE,
+                "guid": URL + "/hima-fresh",
+                "companyName": "FreshCo",
+                "employmentType": "Intern",
+                "expiryDate": fixed_now + 86400 * 30,
+                "applicationLink": URL + "/hima-fresh",
+                "pubDate": fixed_now - 86400 * 5,
+                "locationRestrictions": [],
+                "timezoneRestrictions": [],
+            },
+            {
+                "title": TITLE,
+                "guid": URL + "/hima-stale",
+                "companyName": "StaleCo",
+                "employmentType": "Intern",
+                "expiryDate": fixed_now + 86400 * 30,
+                "applicationLink": URL + "/hima-stale",
+                "pubDate": fixed_now - 86400 * 60,
+                "locationRestrictions": [],
+                "timezoneRestrictions": [],
+            },
+        ]
+        with patch("internship_finder.sources.time", return_value=fixed_now):
+            hima_jobs, _ = self.fetch_rows(
+                "himalayas", [{"jobs": hima_rows}, {"jobs": []}],
+                queries=["machine learning"], filters={"max_age_days": 30},
+            )
+        self.assertEqual([j["url"] for j in hima_jobs], [URL + "/hima-fresh"])
+
+        with self.assertRaisesRegex(ValueError, "max_age_days"):
+            self.fetch_rows("json", [rows], url=URL, authorized=True, filters={"max_age_days": 0})
 
 
 if __name__ == "__main__":

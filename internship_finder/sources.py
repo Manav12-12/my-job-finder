@@ -4,6 +4,7 @@ import json
 import re
 import zlib
 from collections.abc import Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
@@ -15,7 +16,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
-from .classify import compact_location, is_non_listing_text
+from .classify import compact_location, is_low_quality_listing, is_non_listing_text, pay_info
 
 
 ENDPOINTS = {
@@ -23,6 +24,7 @@ ENDPOINTS = {
     "lever": "https://api.lever.co/v0/postings/{board}",
     "ashby": "https://api.ashbyhq.com/posting-api/job-board/{board}",
     "smartrecruiters": "https://api.smartrecruiters.com/v1/companies/{board}/postings",
+    "rippling": "https://api.rippling.com/platform/api/ats/v1/board/{board}/jobs",
 }
 GITHUB_INTERNSHIP_FEEDS = {
     "simplify": "https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json",
@@ -45,6 +47,18 @@ INTERNSHALA_DEFAULT_CATEGORIES = (
     "work-from-home-software-development-internships",
     "work-from-home-artificial-intelligence-ai-internships",
     "work-from-home-cyber-security-internships",
+    "work-from-home-machine-learning-internships",
+    "work-from-home-data-science-internships",
+    "work-from-home-generative-ai-internships",
+    "work-from-home-natural-language-processing-nlp-internships",
+    "work-from-home-computer-vision-internships",
+    "work-from-home-network-security-internships",
+    "work-from-home-ethical-hacking-internships",
+    "work-from-home-python-django-internships",
+    "work-from-home-backend-development-internships",
+    "work-from-home-cloud-computing-internships",
+    "work-from-home-data-engineering-internships",
+    "work-from-home-devops-internships",
 )
 FREELANCER_DEFAULT_JOBS = (3, 9, 13, 31, 69, 95, 116, 500, 613, 759, 1031, 1087, 1977, 2164, 2376)
 PUBLIC_FEEDS = {
@@ -67,19 +81,32 @@ PUBLIC_FEEDS = {
     "jobspresso": "https://jobspresso.co/feed/?post_type=job_listing",
     "pythonorg": "https://www.python.org/jobs/feed/rss/",
     "arbeitnow": "https://www.arbeitnow.com/api/job-board-api",
+    "jobscollider": "https://jobscollider.com/remote-jobs.rss",
+    "fossjobs": "https://www.fossjobs.net/rss/all/",
+    "nodesk": "https://nodesk.co/remote-jobs/index.xml",
+    "cybersecurityjobsite": "https://www.cybersecurityjobsite.com/jobsrss/",
+}
+RSS_PROVIDERS = {
+    "rss", "weworkremotely", "jobspresso", "pythonorg",
+    "jobscollider", "fossjobs", "nodesk", "cybersecurityjobsite",
 }
 SOCIAL_AND_FREELANCE_PROVIDERS = {"reddit", "hackernews", "freelancer", "mastodon", "lobsters"}
-ATS_PROVIDERS = {"greenhouse", "lever", "ashby", "smartrecruiters"}
+ATS_PROVIDERS = {"greenhouse", "lever", "ashby", "smartrecruiters", "rippling"}
 BLOCKED_PLATFORM_HOSTS = ("upwork.com",)
 DEFAULT_ELIGIBILITIES = {"worldwide", "india", "uncertain", "bengaluru-hybrid"}
 PUBLICATION_FIELDS = {
     "greenhouse": "first_published",
     "ashby": "publishedAt",
+    "rippling": "publishedAt",
     "remotive": "publication_date",
     "jobicy": "pubDate",
     "weworkremotely": "pubDate",
     "jobspresso": "pubDate",
     "pythonorg": "pubDate",
+    "jobscollider": "pubDate",
+    "fossjobs": "pubDate",
+    "nodesk": "pubDate",
+    "cybersecurityjobsite": "pubDate",
     "json": "published_at",
     "internscan": "posted",
     "atrisi": "datePosted",
@@ -163,9 +190,14 @@ MASTODON_HIRING_RE = re.compile(
 PROJECT_BUDGET_RE = re.compile(
     r"(?:\b(?:budget|fixed(?:\s+price)?|paying|pay|compensation|bounty|price|offering)\s*(?:is|of|:|-|–)?\s*"
     r"(?P<c1>us\$|\$|₹|€|£|\busd\b|\binr\b|\beur\b|\bgbp\b)\s*"
-    r"(?P<a1>\d+(?:,\d{2,3})*(?:\.\d+)?)(?:\s*(?:-|–|to)\s*(?:us\$|\$|₹|€|£)?\s*(?P<a2>\d+(?:,\d{2,3})*(?:\.\d+)?))?"
-    r"(?!\s*(?:/|per\s+(?:hr|hour|mo|month|yr|year|wk|week)|k\b|m\b|b\b|million|billion|%))|"
-    r"(?P<c2>us\$|\$|₹|€|£)\s*(?P<b1>\d+(?:,\d{2,3})*)(?:\s*(?:-|–|to)\s*(?:us\$|\$|₹|€|£)?\s*(?P<b2>\d+(?:,\d{2,3})*))?"
+    r"(?P<a1>\d+(?:,\d{2,3})*(?:\.\d+)?)(?!\d|\.\d|,\d)"
+    r"(?:\s*(?:-|–|to)\s*(?:us\$|\$|₹|€|£)?\s*(?P<a2>\d+(?:,\d{2,3})*(?:\.\d+)?)(?!\d|\.\d|,\d))?"
+    r"(?!\s*(?:/|per\s+(?:hr|hour|mo|month|yr|year|wk|week)|hourly|monthly|annually|yearly|"
+    r"k\b|m\b|b\b|million|billion|%|(?:-|–|to)\s*(?:us\$|\$|₹|€|£)?\s*\d))|"
+    r"(?P<c2>us\$|\$|₹|€|£)\s*(?P<b1>\d+(?:,\d{2,3})*)(?!\d|\.\d|,\d)"
+    r"(?:\s*(?:-|–|to)\s*(?:us\$|\$|₹|€|£)?\s*(?P<b2>\d+(?:,\d{2,3})*)(?!\d|\.\d|,\d))?"
+    r"(?!\s*(?:/|per\s+(?:hr|hour|mo|month|yr|year|wk|week)|hourly|monthly|annually|yearly|"
+    r"k\b|m\b|b\b|million|billion|%))"
     r"\s*(?:fixed|flat|total|budget|project|bounty)\b)",
     re.I,
 )
@@ -176,54 +208,20 @@ GENERIC_INTERN_TITLE = re.compile(
     r"\s+(?:intern(?:ship)?|apprentice(?:ship)?)\b",
     re.I,
 )
-LOW_QUALITY_TITLE = re.compile(
-    r"\b(?:"
-    r"(?:ai|llm|gen\s*ai|generative\s+ai)(?:\s+[\w&/+-]+){0,3}\s+trainers?|"
-    r"trainers?\s*[-–—:]\s*(?:ai|ml|cyber\s*security|data\s+science)\b|"
-    r"(?:ai\s+data|data|ai|llm|search\s+quality|response)\s+raters?|"
-    r"(?:(?:ai\s+)?data|ai|image|text|video|audio)\s+(?:annotators?|labell?ers?)|"
-    r"(?:(?:ai|llm)\s+)?prompt\s+writers?|"
-    r"(?:ai|llm)\s+content\s+writers?|"
-    r"ai\s+(?:data|training)\s+(?:specialists?|contributors?)|"
-    r"(?:campus|student)\s+ambassadors?|"
-    r"for\s+ai\s+training|"
-    r"i\s+made\s+a\s+list\s+of\b|"
-    r"jobs?\s+hiring\s+this\s+week\b|"
-    r"\b\d{2,4}\s+remote\s+(?:jobs?|roles?)\b"
-    r")\b",
-    re.I,
-)
-LOW_QUALITY_COMPANY = re.compile(
-    r"\b(?:dataannotation(?:\.tech)?|remotasks|mindrift|alignerr)\b",
-    re.I,
-)
-LOW_QUALITY_DESCRIPTION = re.compile(
-    r"\b(?:"
-    r"freelance\s+(?:ai|llm)\s+trainers?|"
-    r"(?:ai|llm)\s+data\s+raters?|"
-    r"campus\s+ambassador\s+(?:program|internship|role|position)|"
-    r"as\s+a\s+campus\s+ambassador|"
-    r"(?:paid|pay)\s+per\s+task|"
-    r"data\s*annotation(?:\.tech|\s+tech)|"
-    r"paid\s+research\s+study"
-    r")\b",
-    re.I,
-)
-LOW_QUALITY_FEE = re.compile(
-    r"\b(?:"
-    r"(?:registration|training|enrollment|enrolment|certification|internship|application|program|course)\s+fees?|"
-    r"pay[\s-]+to[\s-]+intern|"
-    r"fee[\s-]+based\s+(?:training|internship)|"
-    r"paid\s+training\s+programs?"
-    r")\b",
-    re.I,
-)
-LOW_QUALITY_FEE_NEGATION = re.compile(
-    r"\b(?:no|zero|without|free\s+of|waived?|not\s+(?:a|an))\b",
-    re.I,
-)
 UNSTOP_GMT_TIMESTAMP = re.compile(
     r"^(\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(?:GMT|UTC)(?:([+-]\d{2}):?(\d{2}))?$"
+)
+_INTERNSHALA_URL_EPOCH_RE = re.compile(r"(?<!\d)(\d{10})$")
+_INTERNSHALA_REL_TIME_RE = re.compile(
+    r"\b(?:"
+    r"(?P<just>just\s+now|today)|"
+    r"(?P<yesterday>yesterday)|"
+    r"(?P<few_min>few\s+minutes?\s+ago)|"
+    r"(?P<few_hr>few\s+hours?\s+ago)|"
+    r"(?P<thirty_plus>30\+\s*days?\s+ago)|"
+    r"(?P<num>\d+)\s*(?P<unit>min(?:ute)?s?|hrs?|hours?|days?|weeks?|months?)\s+ago"
+    r")\b",
+    re.I,
 )
 EMPLOYMENT_PATTERNS = {
     "apprenticeship": r"\bapprentice(?:ship)?s?\b",
@@ -275,17 +273,80 @@ _DESC_SPECIALIZED_RE = {
         re.I,
     ),
     "machine-learning": re.compile(
-        r"\b(?:machine\s+learning|deep\s+learning|computer\s+vision|natural\s+language\s+processing|"
-        r"reinforcement\s+learning|neural\s+networks?|foundation\s+models?|mlops|"
-        r"model\s+(?:evaluation|training)|fine[\s-]?tun(?:e|ing)\s+(?:llms?|models?)|"
+        r"\b(?:"
+        r"(?:build|develop|design|train|fine[\s-]?tun\w*|deploy|optimize|implement|research|work\s+on|assist\s+with|support|evaluate|create)(?:ing)?\s+"
+        r"(?:[\w-]+\s+){0,3}"
+        r"(?:machine\s+learning|deep\s+learning|computer\s+vision|natural\s+language\s+processing|"
+        r"reinforcement\s+learning|neural\s+networks?|foundation\s+models?|llms?|ai\s+agents?|ml\s+models?|ai\s+models?|ml\s+pipelines?|ai\s+pipelines?)|"
+        r"(?:machine\s+learning|deep\s+learning|computer\s+vision|nlp|natural\s+language\s+processing|reinforcement\s+learning)\s+"
+        r"(?:intern\w*|engineer\w*|scientist|research\w*|models?|pipelines?|inference|datasets?|algorithms?|systems?|role|position|team)|"
+        r"mlops|"
+        r"model\s+(?:evaluation|training)|"
+        r"fine[\s-]?tun(?:e|ing)\s+(?:llms?|models?)|"
         r"llm\s+(?:evaluation|training|inference|fine[\s-]?tuning)|"
-        r"(?:build|develop|design|maintain|train|deploy)(?:ing)?\s+(?:our\s+|and\s+\w+\s+){0,3}(?:ai\s+agents?|llm|ml\s+models?)|"
         r"(?:ai|ml)\s+(?:research|engineer\w*|scientist|models?|pipelines?|inference)|"
         r"data\s+scien(?:ce|tist)\s+(?:intern|role|position|models?|pipelines?))\b",
         re.I,
     ),
 }
+_ML_INCIDENTAL_BEFORE_RE = re.compile(
+    r"\b(?:about\s+us|who\s+we\s+are|our\s+mission|our\s+company|company\s+overview|"
+    r"exposure\s+to|familiarity\s+with|interest\s+in|passion\s+for|curiosity\s+(?:about|in)|"
+    r"awareness\s+of|understanding\s+of|powered\s+by|using|leveraging|leverages|uses|"
+    r"utilizing|utilizes|bonus|nice\s+to\s+have|preferred|plus\s*:|"
+    r"(?:work(?:ing)?|collaborat\w+|partner\w*)\s+(?:with|alongside))\b",
+    re.I,
+)
+_ML_INCIDENTAL_AFTER_RE = re.compile(
+    r"\b(?:concepts?|is\s+a\s+plus|a\s+plus|nice\s+to\s+have|preferred|optional|bonus)\b",
+    re.I,
+)
+_PRIOR_INTERNSHIP_BEFORE_RE = re.compile(
+    r"\b(?:prior|previous|past|former|including|includes?|excluding|excludes?|not\s+including)\b",
+    re.I,
+)
 _EMPLOYMENT_RE = {name: re.compile(pattern, re.I) for name, pattern in EMPLOYMENT_PATTERNS.items()}
+_NON_INDIA_GEO = (
+    r"(?:u\.s\.a?\.?|usa?|united\s+states|u\.k\.?|uk|united\s+kingdom|canada|"
+    r"europe|eu|emea|latam|australia|germany|france|spain|ireland|netherlands|"
+    r"va|md|pa|nc|de|nj|dc|tx|ca|ny|fl|il|wa|ma|ga|oh|co|az|mi|mn|mo|wi|tn|ut|"
+    r"nv|ct|nh|vt|ri|sc|al|ky|la|ks|ia|ne|nm|id|mt|wy|sd|nd|wv|ak|hi)"
+)
+_GEO_RESTRICTION_CLAUSE_RE = re.compile(
+    rf"(?:"
+    rf"\bremote\s+(?:in|within|from)\s+(?:the\s+)?{_NON_INDIA_GEO}(?!\w)|"
+    rf"\banywhere\s+in\s+(?:the\s+)?(?:u\.s\.a?\.?|usa?|united\s+states|u\.k\.?|uk|united\s+kingdom|canada|europe|eu|emea|latam|australia)(?!\w)|"
+    rf"\b(?:mid[\s-]?atlantic|north\s+central|northeast|southeast|midwest|pacific\s+northwest)\s+region\b|"
+    rf"\b(?:us|u\.s\.|usa|uk|u\.k\.|eu|canada)\s+only\b"
+    rf")",
+    re.I,
+)
+_TITLE_REMOTE_REGION_RE = re.compile(
+    r"(?:"
+    r"\bremote\s*[-,:/(]\s*(?:the\s+)?(?:u\.s\.a?\.?|usa?|united\s+states|u\.k\.?|uk|united\s+kingdom|canada|eu|europe|emea|latam)(?!\w)|"
+    r"\b(?:u\.s\.a?\.?|usa?|u\.k\.?|uk|canada|eu|europe|emea|latam)\s+remote\b"
+    r")",
+    re.I,
+)
+_CLEARANCE_RESTRICTION_RE = re.compile(
+    r"\b(?:"
+    r"itar|"
+    r"sc[\s-]+(?:cleared|clearance)|"
+    r"(?:active\s+)?(?:secret|top\s+secret|ts/sci)\s+clearance|"
+    r"security\s+clearance|"
+    r"u\.?s\.?\s+citizen(?:ship)?|"
+    r"u\.?s\.?\s+person"
+    r")\b",
+    re.I,
+)
+_CLEARANCE_NEGATION_RE = re.compile(
+    r"\b(?:no|without|not\s+(?:require|required|need|needed)|never\s+require)\s+(?:a\s+|an\s+|active\s+)?$",
+    re.I,
+)
+_BENEFITS_ONLY_CONTEXT_RE = re.compile(
+    r"\b(?:401\s*\(?k\)?|benefits?|medical|dental|vision|health\s+insurance|hsa|fsa|pto|holidays?|payroll|w-?2)\b",
+    re.I,
+)
 _WORLD_RE = re.compile(WORLD)
 _INDIA_RE = re.compile(INDIA)
 _BENGALURU_RE = re.compile(BENGALURU)
@@ -296,7 +357,7 @@ _INDIA_EXCLUSION_RE = re.compile(INDIA_EXCLUSION)
 _LOCATION_PLACEHOLDER_RE = re.compile(LOCATION_PLACEHOLDER)
 _AMBIGUOUS_REMOTE_REGION_RE = re.compile(AMBIGUOUS_REMOTE_REGION)
 _WORLD_OR_INDIA_RE = re.compile(f"{INDIA}|{WORLD}|anywhere in the world")
-_WORLD_ONLY_RE = re.compile(r"(?:anywhere|the world|worldwide)")
+_WORLD_ONLY_RE = re.compile(r"^(?:anywhere|the\s+world|world[\s-]?wide)\b")
 _WORLDWIDE_LABEL_RE = re.compile(r"(?:world\s?wide|anywhere in the world)(?: anywhere)?")
 _NON_WORD_RE = re.compile(r"[\W_]+")
 _OFFICE_DAYS_RE = re.compile(r"\b(?:in-office days|days? (?:per week )?(?:in|at) (?:the |our )?office)\b")
@@ -543,6 +604,7 @@ class _InternshalaParser(HTMLParser):
                     "duration": "",
                     "about": "",
                     "skills": [],
+                    "statuses": [],
                 }
                 self._card_depth = 1
             return
@@ -571,6 +633,11 @@ class _InternshalaParser(HTMLParser):
             self._start_capture("about")
         elif tag == "div" and self._has_class(attrs_dict, "job_skill"):
             self._start_capture("skill")
+        elif tag in {"div", "span"} and any(
+            cls.startswith("status-") or cls == "status_container"
+            for cls in attrs_dict.get("class", "").split()
+        ):
+            self._start_capture("status")
 
     def _start_capture(self, field):
         self._capture = field
@@ -591,6 +658,8 @@ class _InternshalaParser(HTMLParser):
                 if value:
                     if self._capture == "skill":
                         self._card["skills"].append(value)
+                    elif self._capture == "status":
+                        self._card["statuses"].append(value)
                     elif not self._card[self._capture]:
                         self._card[self._capture] = value
                 self._capture = None
@@ -616,6 +685,26 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
             if feed_name not in WEWORKREMOTELY_FEEDS:
                 raise ValueError(f"Unsupported We Work Remotely feed: {feed_name!r}")
             url = WEWORKREMOTELY_FEEDS[feed_name]
+        elif provider == "remotive":
+            category = _text(source.get("category"))
+            if category:
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", category):
+                    raise ValueError(f"Invalid Remotive category: {category!r}")
+                url = f"{url}?{urlencode({'category': category})}"
+        elif provider == "jobicy":
+            params = {}
+            industry = _text(source.get("industry"))
+            tag = _text(source.get("tag"))
+            if industry:
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", industry):
+                    raise ValueError(f"Invalid Jobicy industry: {industry!r}")
+                params["industry"] = industry
+            if tag:
+                if not re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", tag):
+                    raise ValueError(f"Invalid Jobicy tag: {tag!r}")
+                params["tag"] = tag
+            if params:
+                url = f"{url}&{urlencode(params)}"
     else:
         board = _text(source.get("board"))
         if not re.fullmatch(r"[\w-]+", board, re.ASCII):
@@ -655,7 +744,12 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         )
         if not isinstance(terms, (list, tuple)) or not terms or any(not _text(term) for term in terms):
             raise ValueError("Unstop queries must be a nonempty list of search terms")
-        for term in dict.fromkeys(terms):
+        extra_queries = source.get("extra_queries")
+        if extra_queries is not None:
+            if not isinstance(extra_queries, (list, tuple)) or any(not _text(term) for term in extra_queries):
+                raise ValueError("Unstop extra_queries must be a list of nonempty search terms")
+            terms = [*terms, *extra_queries]
+        for term in dict.fromkeys(_text(t) for t in terms):
             for page in range(1, pages + 1):
                 query = urlencode({
                     "opportunity": "internships", "per_page": 50, "searchTerm": term, "page": page,
@@ -796,18 +890,33 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         return
 
     if provider == "internshala":
+        explicit_categories = "categories" in source
         categories = source.get("categories", list(INTERNSHALA_DEFAULT_CATEGORIES))
         if not isinstance(categories, list) or not categories or any(
             not re.fullmatch(r"[a-z0-9-]+", _text(slug)) for slug in categories
         ):
             raise ValueError("Internshala categories must be a nonempty list of URL slugs")
-        for slug in dict.fromkeys(categories):
-            page_url = f"{url}{slug}/"
+        default_pages = 1 if explicit_categories else min(2, max_pages)
+        pages = _bounded_int(source, "max_pages", default_pages, max_pages)
+        page_urls = [
+            f"{url}{slug}/" if page == 1 else f"{url}{slug}/page-{page}/"
+            for slug in dict.fromkeys(categories)
+            for page in range(1, pages + 1)
+        ]
+
+        def _fetch_internshala_page(page_url):
             body = _read(page_url, timeout, max_bytes)
             parser = _InternshalaParser("https://internshala.com")
             parser.feed(body.decode("utf-8", "replace"))
             parser.close()
-            yield from parser.cards
+            return parser.cards
+
+        if len(page_urls) == 1:
+            yield from _fetch_internshala_page(page_urls[0])
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(page_urls))) as pool:
+                for cards in pool.map(_fetch_internshala_page, page_urls):
+                    yield from cards
         return
 
     try:
@@ -824,7 +933,7 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
             raise ValueError("ATRISI career page has no readable JobPosting metadata")
         yield from parser.postings
         return
-    if provider in {"rss", "weworkremotely", "jobspresso", "pythonorg"}:
+    if provider in RSS_PROVIDERS:
         yield from _rss_rows(body, url)
         return
     payload = json.loads(body)
@@ -834,6 +943,12 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         or (provider == "json" and isinstance(payload, list))
     ):
         rows = payload
+    elif provider == "rippling":
+        if isinstance(payload, list):
+            rows = payload
+        else:
+            obj = _object(payload)
+            rows = obj.get("items") if "items" in obj else obj.get("jobs")
     elif provider == "arbeitnow":
         rows = _object(payload).get("data")
     else:
@@ -872,8 +987,8 @@ def _read_himalayas(url, timeout, max_bytes):
     except HTTPError as error:
         if error.code != 429:
             raise
-        retry_after = error.headers.get("Retry-After", "60") if error.headers else "60"
-        if not retry_after.isdigit() or int(retry_after) > 60:
+        retry_after = (error.headers.get("Retry-After", "15") if error.headers else "15").strip()
+        if not retry_after.isdigit() or int(retry_after) > 15:
             raise
         sleep(max(1, int(retry_after)))
         return _read(url, timeout, max_bytes)
@@ -932,21 +1047,8 @@ def _remoteok_salary(row):
     return ""
 
 
-def _is_low_quality(title, company, description):
-    if LOW_QUALITY_TITLE.search(title) or LOW_QUALITY_COMPANY.search(company):
-        return True
-    if LOW_QUALITY_DESCRIPTION.search(description):
-        return True
-    combined = f"{title}\n{description}"
-    for match in LOW_QUALITY_FEE.finditer(combined):
-        before = combined[max(0, match.start() - 48):match.start()]
-        for sep in ("\n", ".", ";", ","):
-            idx = before.rfind(sep)
-            if idx != -1:
-                before = before[idx + 1:]
-        if not LOW_QUALITY_FEE_NEGATION.search(before):
-            return True
-    return False
+def _is_low_quality(title, company, description, *, pay_status=""):
+    return is_low_quality_listing(title, company, description, pay_status=pay_status)
 
 
 def _epoch_to_iso(value):
@@ -958,6 +1060,71 @@ def _epoch_to_iso(value):
     return None
 
 
+def _parse_internshala_published_at(row):
+    url = _text(row.get("url"))
+    if url:
+        path = urlsplit(url).path.rstrip("/")
+        match = _INTERNSHALA_URL_EPOCH_RE.search(path)
+        if match:
+            epoch = int(match.group(1))
+            if 1_400_000_000 <= epoch < 2_500_000_000:
+                iso = _epoch_to_iso(epoch)
+                if iso:
+                    return iso
+    statuses = []
+    raw_statuses = row.get("statuses")
+    if isinstance(raw_statuses, list):
+        statuses.extend(_text(item) for item in raw_statuses if _text(item))
+    single_status = _text(row.get("status"))
+    if single_status:
+        statuses.append(single_status)
+    if not statuses:
+        return None
+    now = time()
+    for text in statuses:
+        rel = _INTERNSHALA_REL_TIME_RE.search(text)
+        if not rel:
+            continue
+        if rel.group("just"):
+            delta = 0
+        elif rel.group("yesterday"):
+            delta = 86400
+        elif rel.group("few_min"):
+            delta = 5 * 60
+        elif rel.group("few_hr"):
+            delta = 3 * 3600
+        elif rel.group("thirty_plus"):
+            delta = 30 * 86400
+        else:
+            count = int(rel.group("num"))
+            unit = rel.group("unit").lower()
+            if unit.startswith("min"):
+                delta = count * 60
+            elif unit.startswith(("hr", "hour")):
+                delta = count * 3600
+            elif unit.startswith("day"):
+                delta = count * 86400
+            elif unit.startswith("week"):
+                delta = count * 7 * 86400
+            else:
+                delta = count * 30 * 86400
+        return _epoch_to_iso(int(now - delta))
+    return None
+
+
+def _parse_iso_timestamp(value):
+    text = _text(value)
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.timestamp()
+
+
 def _published_at(row, provider):
     if provider in GITHUB_INTERNSHIP_FEEDS:
         return _epoch_to_iso(row.get("date_posted"))
@@ -967,14 +1134,18 @@ def _published_at(row, provider):
         return _epoch_to_iso(row.get("created_utc"))
     if provider == "arbeitnow":
         return _epoch_to_iso(row.get("created_at"))
+    if provider == "internshala":
+        return _parse_internshala_published_at(row)
     if provider == "unstop":
         for field in ("approved_date", "updated_at"):
             parsed = _parse_unstop_timestamp(row.get(field))
             if parsed:
                 return parsed
         return None
-    if provider == "rss":
+    if provider in RSS_PROVIDERS:
         value = row.get("pubDate") or row.get("published")
+    elif provider == "rippling":
+        value = row.get("publishedAt") or row.get("createdAt")
     else:
         value = row.get(PUBLICATION_FIELDS.get(provider))
     value = _text(value)
@@ -983,7 +1154,7 @@ def _published_at(row, provider):
     try:
         if provider in {"atrisi", "internscan"} and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
             return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
-        if provider in {"rss", "weworkremotely", "jobspresso", "pythonorg"} and row.get("pubDate"):
+        if provider in RSS_PROVIDERS and row.get("pubDate"):
             published = parsedate_to_datetime(value)
         else:
             if not re.match(r"\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}", value):
@@ -1207,7 +1378,9 @@ def _parse_mastodon_post(row, source):
     elif re.search(INDIA, text, re.I):
         location = "Remote - India" if workplace == "remote" else "India"
     employment = ""
-    if re.search(r"\b(?:intern(?:ship)?s?|apprentice)\b", text, re.I):
+    if _EMPLOYMENT_RE["apprenticeship"].search(text):
+        employment = "apprenticeship"
+    elif _has_non_prior_internship(text):
         employment = "internship"
     elif re.search(r"\bpart[\s-]*time\b", text, re.I):
         employment = "part-time"
@@ -1506,7 +1679,102 @@ def _provider_fields(row, provider, source=None):
             "location": region, "employment": row.get("type"), "workplace": "remote",
             "eligibility": "worldwide" if region.casefold() in {"anywhere in the world", "worldwide", "anywhere"} else "",
         }
+    if provider == "rippling":
+        loc = _object(row.get("workLocation"))
+        location = _text(loc.get("label")) or _location(row.get("workLocation"))
+        dept = _object(row.get("department"))
+        dept_label = _text(dept.get("label")) or _text(dept.get("name"))
+        description = _text(row.get("description"))
+        if not description and dept_label:
+            description = f"Department: {dept_label}"
+        workplace = "remote" if "remote" in location.lower() else ""
+        return {
+            "title": row.get("name") or row.get("title"),
+            "url": row.get("url"),
+            "description": description,
+            "location": location,
+            "workplace": workplace,
+            "employment": _text(row.get("employmentType")),
+        }
+    if provider in {"nodesk", "jobscollider"}:
+        raw_title = _text(row.get("title"))
+        role, sep, company = raw_title.rpartition(" at ")
+        default_company = "NoDesk employer" if provider == "nodesk" else "JobsCollider employer"
+        location = _text(row.get("location")) or _text(row.get("region")) or "Remote"
+        return {
+            **row,
+            "title": role.strip() if sep else raw_title,
+            "company": (company.strip() if sep else _text(row.get("company"))) or default_company,
+            "location": location,
+            "workplace": "remote",
+        }
+    if provider == "cybersecurityjobsite":
+        raw_title = _text(row.get("title"))
+        company, sep, role = raw_title.partition(": ")
+        return {
+            **row,
+            "title": role.strip() if sep else raw_title,
+            "company": company.strip() if sep else (_text(row.get("company")) or "CyberSecurityJobsite employer"),
+            "location": _text(row.get("location")),
+        }
+    if provider == "fossjobs":
+        raw_title = _text(row.get("title"))
+        employment = _text(row.get("type"))
+        title_clean = raw_title
+        tag_match = re.match(r"^\s*\[([^\]]+)\]\s*(.+)$", raw_title)
+        if tag_match:
+            employment = " ".join(filter(None, (tag_match.group(1).strip(), employment)))
+            title_clean = tag_match.group(2).strip()
+        company = _text(row.get("company")) or _text(row.get("author"))
+        if not company:
+            for sep_token in (" at ", " @ "):
+                role, sep, comp = title_clean.rpartition(sep_token)
+                if sep and role.strip() and comp.strip():
+                    title_clean, company = role.strip(), comp.strip()
+                    break
+        return {
+            **row,
+            "title": title_clean,
+            "company": company or "FOSSJobs employer",
+            "employment": employment,
+            "location": _text(row.get("location")),
+        }
     return row
+
+
+def _has_clearance_restriction(text):
+    for match in _CLEARANCE_RESTRICTION_RE.finditer(text):
+        before = text[max(0, match.start() - 40):match.start()]
+        if _CLEARANCE_NEGATION_RE.search(before):
+            continue
+        return True
+    return False
+
+
+def _has_geo_restriction(title, description):
+    if title and (_GEO_RESTRICTION_CLAUSE_RE.search(title) or _TITLE_REMOTE_REGION_RE.search(title)):
+        if not _INDIA_RE.search(title):
+            return True
+    if _has_clearance_restriction(title) or _has_clearance_restriction(description):
+        return True
+    if description:
+        for match in _GEO_RESTRICTION_CLAUSE_RE.finditer(description):
+            before = description[max(0, match.start() - 80):match.start()]
+            after = description[match.end():min(len(description), match.end() + 80)]
+            for sep in ("\n", ".", ";"):
+                idx = before.rfind(sep)
+                if idx != -1:
+                    before = before[idx + 1:]
+                idx = after.find(sep)
+                if idx != -1:
+                    after = after[:idx]
+            clause = f"{before}{match.group(0)}{after}"
+            if _INDIA_RE.search(clause) or _WORLD_RE.search(clause):
+                continue
+            if match.group(0).lower().endswith("only") and _BENEFITS_ONLY_CONTEXT_RE.search(clause):
+                continue
+            return True
+    return False
 
 
 def _eligibility(location, workplace, title, description, explicit, country):
@@ -1514,11 +1782,15 @@ def _eligibility(location, workplace, title, description, explicit, country):
         value.lower() for value in (location, workplace, title, description)
     )
     labels = f"{location} {workplace} {title}"
-    if explicit == "restricted" or _INDIA_EXCLUSION_RE.search(f"{labels}\n{description}"):
+    if (
+        explicit == "restricted"
+        or _INDIA_EXCLUSION_RE.search(f"{labels}\n{description}")
+        or _has_geo_restriction(title, description)
+    ):
         return "restricted"
-    limits = _RESTRICTION_RE.findall(f"{location}\n{description}")
+    limits = _RESTRICTION_RE.findall(f"{location}\n{title}\n{description}")
     if any(not _WORLD_OR_INDIA_RE.search(limit)
-           and not _WORLD_ONLY_RE.fullmatch(limit.strip()) for limit in limits):
+           and not _WORLD_ONLY_RE.match(limit.strip()) for limit in limits):
         return "restricted"
     office_days = _OFFICE_DAYS_RE.search(description)
     if _HYBRID_LABEL_RE.search(labels) or office_days or _HYBRID_DESC_RE.search(description):
@@ -1552,6 +1824,51 @@ def _eligibility(location, workplace, title, description, explicit, country):
     return "uncertain" if remote or explicit == "uncertain" else "restricted"
 
 
+def _has_desc_ml_signal(clean_desc):
+    for match in _DESC_SPECIALIZED_RE["machine-learning"].finditer(clean_desc):
+        before = clean_desc[max(0, match.start() - 120):match.start()]
+        after = clean_desc[match.end():min(len(clean_desc), match.end() + 60)]
+        for sep in ("\n", ".", ";"):
+            idx = before.rfind(sep)
+            if idx != -1:
+                before = before[idx + 1:]
+            idx = after.find(sep)
+            if idx != -1:
+                after = after[:idx]
+        if _ML_INCIDENTAL_BEFORE_RE.search(before) or _ML_INCIDENTAL_AFTER_RE.search(after):
+            continue
+        return True
+    return False
+
+
+def _has_non_prior_internship(text):
+    for match in _EMPLOYMENT_RE["internship"].finditer(text):
+        before = text[max(0, match.start() - 60):match.start()]
+        for sep in ("\n", ".", ";", "("):
+            idx = before.rfind(sep)
+            if idx != -1:
+                before = before[idx + 1:]
+        if _PRIOR_INTERNSHIP_BEFORE_RE.search(before):
+            continue
+        return True
+    return False
+
+
+def _detect_employment(title, employment_text, description, provider):
+    primary = f"{title} {employment_text}"
+    for name, pattern in _EMPLOYMENT_RE.items():
+        if pattern.search(primary):
+            return name
+    if provider in SOCIAL_AND_FREELANCE_PROVIDERS and description:
+        for name, pattern in _EMPLOYMENT_RE.items():
+            if name == "internship":
+                if _has_non_prior_internship(description):
+                    return name
+            elif pattern.search(description):
+                return name
+    return "unspecified"
+
+
 def _classify_category(title, description, provider):
     if NON_TECH_TITLE.search(title):
         return ""
@@ -1566,9 +1883,10 @@ def _classify_category(title, description, provider):
     )
     if allow_desc_specialized and description:
         clean_desc = _URL_RE.sub(" ", description)
-        for name in specialized:
-            if _DESC_SPECIALIZED_RE[name].search(clean_desc):
-                return name
+        if _DESC_SPECIALIZED_RE["cybersecurity"].search(clean_desc):
+            return "cybersecurity"
+        if _has_desc_ml_signal(clean_desc):
+            return "machine-learning"
     software_evidence = (
         f"{title} {description}"
         if (provider in SOCIAL_AND_FREELANCE_PROVIDERS or provider == "internshala" or GENERIC_INTERN_TITLE.search(title))
@@ -1600,21 +1918,22 @@ def _normalize(row, source, provider):
     if apply_url_field and _is_blocked_platform(apply_url_field):
         return None
     description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
-    if _is_low_quality(title, company, description) or is_non_listing_text(title, description):
+    pay_status = pay_info({
+        "title": title,
+        "description": description,
+        "pay": _text(fields.get("pay")),
+        "salary": _text(fields.get("salary")),
+        "stipend": _text(fields.get("stipend")),
+        "compensation": _text(fields.get("compensation")),
+        "project_budget": _text(fields.get("project_budget")),
+    })["status"]
+    if _is_low_quality(title, company, description, pay_status=pay_status) or is_non_listing_text(title, description):
         return None
     category = _classify_category(title, description, provider)
     if not category:
         return None
     employment_text = _text(fields.get("employment"))
-    employment_evidence = (
-        f"{title} {employment_text} {description}"
-        if provider in SOCIAL_AND_FREELANCE_PROVIDERS
-        else f"{title} {employment_text}"
-    )
-    employment = next(
-        (name for name, pattern in _EMPLOYMENT_RE.items() if pattern.search(employment_evidence)),
-        "unspecified",
-    )
+    employment = _detect_employment(title, employment_text, description, provider)
     if provider in ATS_PROVIDERS and category == "software" and employment not in {
         "internship", "apprenticeship", "part-time", "contract"
     } and not source.get("include_software_fulltime"):
@@ -1703,6 +2022,13 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
         "employment", {"internship", "apprenticeship", "part-time", "contract", "unspecified"},
     ))
     categories = set(filters.get("categories", ROLE_PATTERNS))
+    max_age_days = filters.get("max_age_days")
+    if max_age_days is not None:
+        if type(max_age_days) is not int or max_age_days < 1:
+            raise ValueError("filters.max_age_days must be a positive integer")
+        min_timestamp = time() - max_age_days * 86400
+    else:
+        min_timestamp = None
     for source in config.get("sources", []):
         if source.get("enabled") is False:
             continue
@@ -1717,6 +2043,12 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
             job = _normalize(row, source, provider)
             if (job and job["eligibility"] in eligibility and job["employment"] in employment
                     and job["category"] in categories):
+                if min_timestamp is not None:
+                    stamp = _parse_iso_timestamp(job.get("published_at"))
+                    if stamp is None:
+                        stamp = _parse_iso_timestamp(job.get("source_updated_at"))
+                    if stamp is not None and stamp < min_timestamp:
+                        continue
                 if deduplicate:
                     if job["url"] in seen_urls:
                         continue
