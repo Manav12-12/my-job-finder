@@ -23,15 +23,19 @@ from .classify import (
     DEFAULT_SORT,
     EXPERIENCE_FILTER_OPTIONS,
     PAY_FILTER_OPTIONS,
+    POSTED_FILTER_OPTIONS,
     SORT_OPTIONS,
     apply_cursor,
     compact_location,
     experience_level,
+    is_fresh_listing,
+    is_low_quality_post,
     is_non_listing_post,
     is_remote_listing,
     is_specialized_category,
     matches_experience,
     matches_pay,
+    matches_posted,
     pay_info,
     sort_entries,
 )
@@ -42,7 +46,7 @@ from .storage import Store, dedupe_listings
 
 
 REFRESH_INTERVAL = 10 * 60 * 60
-DEFAULT_SOURCE_CONCURRENCY = 8
+DEFAULT_SOURCE_CONCURRENCY = 16
 MAX_FORM_BYTES = 512 * 1024
 PAGE_SIZE = 12
 SEED_RE = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
@@ -92,6 +96,7 @@ FILTERS = {
     "experience": "Experience level",
     "pay": "Pay",
     "applied": "Application status",
+    "posted": "Posted",
     "freshness": "Listing status",
 }
 FIT_FIELDS = {
@@ -223,8 +228,8 @@ class Product:
                 config = json.loads(self.config.read_text(encoding="utf-8"))
                 configured = active_sources(config)
                 concurrency = config.get("source_concurrency", DEFAULT_SOURCE_CONCURRENCY)
-                if type(concurrency) is not int or not 1 <= concurrency <= 24:
-                    raise ValueError("source_concurrency must be an integer from 1 to 24")
+                if type(concurrency) is not int or not 1 <= concurrency <= 32:
+                    raise ValueError("source_concurrency must be an integer from 1 to 32")
                 failed = False
                 with self.store() as store, ThreadPoolExecutor(max_workers=concurrency) as workers:
                     pending = {
@@ -259,6 +264,16 @@ def source_name(entry):
         return f"hackernews:{entry['mode']}"
     if provider == "weworkremotely" and entry.get("feed"):
         return f"weworkremotely:{entry['feed']}"
+    if provider == "remotive" and entry.get("category"):
+        return f"remotive:{entry['category']}"
+    if provider == "jobicy":
+        if entry.get("industry") or entry.get("tag"):
+            return f"jobicy:{entry.get('industry') or ''}:{entry.get('tag') or ''}".rstrip(":")
+        return f"jobicy:{entry.get('company') or 'Jobicy'}"
+    if provider == "internshala":
+        if entry.get("name"):
+            return f"internshala:{entry['name']}"
+        return f"internshala:{entry.get('company') or 'Internshala'}"
     identity = entry.get("board") or entry.get("url") or entry.get("company") or "unnamed"
     region = "eu:" if provider == "lever" and entry.get("region") == "eu" else ""
     return f"{provider}:{region}{identity}"
@@ -271,6 +286,11 @@ def option_label(value):
         "bengaluru-hybrid": "Bengaluru hybrid",
         "non-entry": "Not entry level",
         "phd": "PhD / Doctoral",
+        "24h": "Last 24 hours",
+        "3d": "Last 3 days",
+        "7d": "Last 7 days",
+        "14d": "Last 14 days",
+        "30d": "Last 30 days",
     }.get(value, value.replace("-", " ").capitalize())
 
 
@@ -389,7 +409,10 @@ def listing(job, resume, target, now):
     category = option_label(job["category"]) if job.get("category") else ""
     experience = experience_level(job)
     pay = pay_info(job)
-    tags = [("type", employment)]
+    tags = []
+    if is_fresh_listing(job, publication, now):
+        tags.append(("fresh-badge", "New"))
+    tags.append(("type", employment))
     if category:
         tags.append(("", category))
     if experience != "unspecified":
@@ -436,6 +459,24 @@ def listing(job, resume, target, now):
 </article>"""
 
 
+def _source_category(source):
+    status = source.get("status")
+    if status == "error":
+        return "error"
+    if status == "ok":
+        count = source.get("count")
+        return "yielding" if isinstance(count, int) and count > 0 else "zero"
+    return "pending"
+
+
+def _source_sort_key(source):
+    category = _source_category(source)
+    rank = {"error": 0, "yielding": 1, "zero": 2, "pending": 3}[category]
+    neg_count = -(source.get("count") or 0) if category == "yielding" else 0
+    name = str(source.get("source") or "")
+    return (rank, neg_count, name.casefold(), name)
+
+
 def source_health(source, now):
     error = f'<p class="error">{escape(source["error"])}</p>' if source["error"] else ""
     success = date_value(source["last_success"])
@@ -444,13 +485,17 @@ def source_health(source, now):
         "error": ("Source outage", "attention"),
         "pending": ("Awaiting first refresh", ""),
     }[source["status"]]
+    state = _source_category(source)
     fresh = "Unknown"
     if success:
         age = now - success.replace(tzinfo=timezone.utc).timestamp()
         fresh = "Within 10 hours" if age < REFRESH_INTERVAL else "10 hours or older"
     count = source["count"] if source["count"] is not None else "Unknown"
+    count_attr = str(source["count"]) if isinstance(source["count"], int) else ""
+    source_attr = escape(str(source["source"]).lower())
+    status_attr = escape(str(source["status"]))
     return f"""
-<article class="source">
+<article class="source" data-source="{source_attr}" data-status="{status_attr}" data-state="{state}" data-count="{count_attr}">
   <div class="tags"><span class="{style}">{status}</span></div>
   <h3>{escape(source["source"])}</h3>
   <dl>
@@ -472,8 +517,13 @@ def sources_section(sources, last, error, counts, target, now):
     if next_due is not None and next_due <= now:
         schedule += " · Due"
     refreshed = date_label(datetime.fromtimestamp(last, timezone.utc)) if last is not None else "Never"
-    health = "".join(source_health(source, now) for source in sources)
-    succeeded = sum(source["status"] == "ok" for source in sources)
+    ordered_sources = sorted(sources, key=_source_sort_key)
+    health = "".join(source_health(source, now) for source in ordered_sources)
+    succeeded = sum(source["status"] == "ok" for source in ordered_sources)
+    yielding_count = sum(_source_category(source) == "yielding" for source in ordered_sources)
+    outage_count = sum(_source_category(source) == "error" for source in ordered_sources)
+    zero_yield_count = sum(_source_category(source) == "zero" for source in ordered_sources)
+    total = len(ordered_sources)
     return f"""
 <section id="sources" aria-labelledby="source-heading">
   <div class="panel schedule">
@@ -485,7 +535,9 @@ def sources_section(sources, last, error, counts, target, now):
       <dt>Refresh cadence</dt><dd>Every 10 hours</dd>
       <dt>Last refresh</dt><dd>{refreshed}</dd>
       <dt>Next due</dt><dd>{schedule}</dd>
-      <dt>Latest check succeeded</dt><dd>{succeeded} of {len(sources)} sources</dd>
+      <dt>Latest check succeeded</dt><dd>{succeeded} of {total} sources</dd>
+      <dt>Active yielding sources</dt><dd>{yielding_count}</dd>
+      <dt>Outages</dt><dd>{outage_count}</dd>
       <dt>Current listings</dt><dd>{counts["listings"]}</dd>
       <dt>Missing publication dates</dt><dd>{counts["missing_dates"]}</dd>
       <dt>Listings found on multiple sources</dt><dd>{counts["multiple_sources"]}</dd>
@@ -493,7 +545,21 @@ def sources_section(sources, last, error, counts, target, now):
     <p class="meta">Sources with failed attempts keep their last successful snapshot.</p>
     {f'<p class="error" role="status">{escape(error)}</p>' if error else ''}
   </div>
+  <div class="sources-filter" role="region" aria-label="Filter sources">
+    <label class="sources-search-label" for="source-search">
+      <span class="sr-only">Search sources</span>
+      <input type="search" id="source-search" placeholder="Filter {total} sources by name or error..." autocomplete="off">
+    </label>
+    <div class="sources-filter-buttons" role="group" aria-label="Filter sources by status">
+      <button type="button" class="source-filter-btn is-active" data-source-filter="all" aria-pressed="true">All ({total})</button>
+      <button type="button" class="source-filter-btn" data-source-filter="yielding" aria-pressed="false">Yielding ({yielding_count})</button>
+      <button type="button" class="source-filter-btn" data-source-filter="error" aria-pressed="false">Outages ({outage_count})</button>
+      <button type="button" class="source-filter-btn" data-source-filter="zero" aria-pressed="false">Zero yield ({zero_yield_count})</button>
+    </div>
+    <p class="meta sources-filter-count" id="sources-filter-status" role="status">Showing {total} of {total} sources</p>
+  </div>
   <div class="source-grid">{health or '<p>No sources have reported yet.</p>'}</div>
+  <p class="panel sources-empty" hidden>No sources match this filter.</p>
 </section>"""
 
 
@@ -585,6 +651,7 @@ def catalog_section(jobs, resume, path, query, now):
             if not job.get("applied")
             and (job.get("expires_at") is None or job["expires_at"] > now)
             and not is_non_listing_post(job)
+            and not is_low_quality_post(job)
             and not (
                 (job["stale"] or job.get("expires_at") is None)
                 and all(source.startswith("unstop:") for source in job["sources"])
@@ -638,6 +705,7 @@ def catalog_section(jobs, resume, path, query, now):
     ordered_options = {
         "experience": EXPERIENCE_FILTER_OPTIONS,
         "pay": PAY_FILTER_OPTIONS,
+        "posted": POSTED_FILTER_OPTIONS,
     }
     controls = []
     for key, label in active_filters.items():
@@ -671,7 +739,7 @@ def catalog_section(jobs, resume, path, query, now):
         if any(
             value and fields.get(key) != value
             for key, value in selected.items()
-            if key not in {"source", "experience", "pay"}
+            if key not in {"source", "experience", "pay", "posted"}
         ):
             continue
         if selected["source"] and selected["source"] not in job.get("sources", ()):
@@ -679,6 +747,8 @@ def catalog_section(jobs, resume, path, query, now):
         if selected["experience"] and not matches_experience(job, selected["experience"]):
             continue
         if selected["pay"] and not matches_pay(job, selected["pay"]):
+            continue
+        if selected["posted"] and not matches_posted(job, selected["posted"], publication, now):
             continue
         if _matches_search(job, search_groups, search_excluded):
             matched.append(job)

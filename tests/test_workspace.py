@@ -15,8 +15,18 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 from unittest.mock import patch
 
+from internship_finder.classify import is_low_quality_post
 from internship_finder.paid_work import OPENINGS, SOURCE, import_openings
-from internship_finder.web import CatalogHandler, CatalogServer, PAGE_SIZE, Product, form_destination
+from internship_finder.web import (
+    CatalogHandler,
+    CatalogServer,
+    DEFAULT_SOURCE_CONCURRENCY,
+    PAGE_SIZE,
+    Product,
+    active_sources,
+    form_destination,
+    source_name,
+)
 
 
 JOB = "https://example.org/jobs/"
@@ -161,8 +171,11 @@ class WorkspaceTests(unittest.TestCase):
             }
             all_paid = self.page("/paid-work")
         for opening in OPENINGS:
-            self.assertIn('href="' + opening["url"] + '" target="_blank"', pages[opening["platform"]])
             self.assertNotIn("upwork.com", opening["url"].lower())
+            if is_low_quality_post(opening):
+                self.assertNotIn('href="' + opening["url"] + '" target="_blank"', pages[opening["platform"]])
+            else:
+                self.assertIn('href="' + opening["url"] + '" target="_blank"', pages[opening["platform"]])
         self.assertNotIn("Old Upwork gig", all_paid)
         self.assertIn("₹1,500–₹12,500 fixed price", pages["Freelancer"])
         self.assertNotIn("Senior full-stack software engineer", pages["Freelancer"])
@@ -1106,6 +1119,283 @@ class WorkspaceTests(unittest.TestCase):
         only_not_applied = self.page("/saved?applied=not-applied")
         self.assertIn("Expired bookmark", only_not_applied)
         self.assertNotIn("Python engineer 14", only_not_applied)
+
+    def test_source_name_variants_and_concurrency_limits(self):
+        self.assertEqual(DEFAULT_SOURCE_CONCURRENCY, 16)
+        cases = [
+            ({"type": "remotive", "category": "software-dev", "company": "Remotive"}, "remotive:software-dev"),
+            ({"type": "remotive", "company": "Remotive", "name": "Remotive"}, "remotive:Remotive"),
+            ({"type": "jobicy", "industry": "dev", "company": "Jobicy"}, "jobicy:dev"),
+            ({"type": "jobicy", "industry": "dev", "tag": "python", "company": "Jobicy"}, "jobicy:dev:python"),
+            ({"type": "jobicy", "tag": "ai", "company": "Jobicy"}, "jobicy::ai"),
+            ({"type": "jobicy", "company": "Jobicy", "name": "Jobicy"}, "jobicy:Jobicy"),
+            ({"type": "jobicy"}, "jobicy:Jobicy"),
+            ({"type": "internshala", "name": "ai-ml", "company": "Internshala"}, "internshala:ai-ml"),
+            ({"type": "internshala", "company": "Internshala"}, "internshala:Internshala"),
+            ({"type": "internshala"}, "internshala:Internshala"),
+            ({"type": "rippling", "board": "acme", "company": "Acme"}, "rippling:acme"),
+            (
+                {"type": "rss", "url": "https://feeds.example.org/ai.xml", "company": "FeedCo", "authorized": True},
+                "rss:https://feeds.example.org/ai.xml",
+            ),
+            (
+                {"type": "rss", "url": "https://feeds.example.org/sec.xml", "company": "FeedCo", "authorized": True},
+                "rss:https://feeds.example.org/sec.xml",
+            ),
+        ]
+        for entry, expected in cases:
+            with self.subTest(entry=entry):
+                self.assertEqual(source_name(entry), expected)
+
+        # All distinct variants coexist cleanly in active_sources().
+        unique_entries = [
+            {"type": "remotive", "company": "Remotive"},
+            {"type": "remotive", "category": "software-dev", "company": "Remotive"},
+            {"type": "jobicy", "company": "Jobicy"},
+            {"type": "jobicy", "industry": "dev", "company": "Jobicy"},
+            {"type": "jobicy", "industry": "dev", "tag": "python", "company": "Jobicy"},
+            {"type": "internshala", "company": "Internshala"},
+            {"type": "internshala", "name": "ai-ml", "company": "Internshala"},
+            {"type": "rippling", "board": "acme", "company": "Acme"},
+            {"type": "rss", "url": "https://feeds.example.org/ai.xml", "company": "FeedCo", "authorized": True},
+            {"type": "rss", "url": "https://feeds.example.org/sec.xml", "company": "FeedCo", "authorized": True},
+        ]
+        resolved = active_sources({"sources": unique_entries})
+        self.assertEqual(len(resolved), len(unique_entries))
+
+        # source_concurrency accepts up to 32 (and default 16), rejects 0 and 33.
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = root / "sources.json"
+            state = root / "state"
+            cfg.write_text(json.dumps({"sources": [], "source_concurrency": 32}), encoding="utf-8")
+            self.assertEqual(Product(state, cfg).refresh(force=True), "complete")
+
+            cfg.write_text(json.dumps({"sources": []}), encoding="utf-8")
+            self.assertEqual(Product(state, cfg).refresh(force=True), "complete")
+
+            for bad in (0, 33):
+                cfg.write_text(json.dumps({"sources": [], "source_concurrency": bad}), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    Product(state, cfg).refresh(force=True)
+
+    def test_posted_recency_filter_and_new_freshness_badge(self):
+        now = datetime.fromisoformat("2026-12-15T12:00:00+00:00").timestamp()
+        with self.product.store() as store:
+            store.refresh("recency-feed", [
+                dict(
+                    url=JOB + "recency-12h",
+                    title="Recency 12h ML Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    published_at="2026-12-15T00:00:00Z",
+                ),
+                dict(
+                    url=JOB + "recency-2d",
+                    title="Recency 2d Security Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="cybersecurity",
+                    published_at="2026-12-13T12:00:00Z",
+                ),
+                dict(
+                    url=JOB + "recency-5d",
+                    title="Recency 5d ML Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    published_at="2026-12-10T12:00:00Z",
+                ),
+                dict(
+                    url=JOB + "recency-20d",
+                    title="Recency 20d ML Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    published_at="2026-11-25T12:00:00Z",
+                ),
+                dict(
+                    url=JOB + "recency-45d",
+                    title="Recency 45d ML Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    published_at="2026-10-31T12:00:00Z",
+                ),
+                dict(
+                    url=JOB + "recency-updated-12h",
+                    title="Recency Updated Only Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    source_updated_at="2026-12-15T00:00:00Z",
+                ),
+            ])
+
+        with patch("internship_finder.web.time", return_value=now):
+            all_html = self.page("/internships?source=recency-feed&sort=newest")
+            self.assertIn('<label>Posted<select name="posted">', all_html)
+            for val, label in (
+                ("24h", "Last 24 hours"),
+                ("3d", "Last 3 days"),
+                ("7d", "Last 7 days"),
+                ("14d", "Last 14 days"),
+                ("30d", "Last 30 days"),
+            ):
+                self.assertIn(f'<option value="{val}">{label}</option>', all_html)
+
+            # Check New freshness badge strictly on tier-0 listings within 3 days.
+            cards = {
+                re.search(r'data-url="([^"]+)"', card)[1]: card
+                for card in re.findall(r'<article class="listing".*?</article>', all_html, re.S)
+            }
+            self.assertIn('<span class="fresh-badge">New</span>', cards[JOB + "recency-12h"])
+            self.assertIn('<span class="fresh-badge">New</span>', cards[JOB + "recency-2d"])
+            self.assertNotIn('<span class="fresh-badge">New</span>', cards[JOB + "recency-5d"])
+            self.assertNotIn('<span class="fresh-badge">New</span>', cards[JOB + "recency-20d"])
+            self.assertNotIn('<span class="fresh-badge">New</span>', cards[JOB + "recency-45d"])
+            self.assertNotIn('<span class="fresh-badge">New</span>', cards[JOB + "recency-updated-12h"])
+
+            # 24h filter
+            page_24h = self.page("/internships?source=recency-feed&posted=24h")
+            self.assertIn("Recency 12h ML Intern", page_24h)
+            self.assertIn("Recency Updated Only Intern", page_24h)
+            self.assertNotIn("Recency 2d Security Intern", page_24h)
+            self.assertNotIn("Recency 5d ML Intern", page_24h)
+            self.assertNotIn("Recency 20d ML Intern", page_24h)
+            self.assertNotIn("Recency 45d ML Intern", page_24h)
+
+            # 7d filter
+            page_7d = self.page("/internships?source=recency-feed&posted=7d")
+            self.assertIn("Recency 12h ML Intern", page_7d)
+            self.assertIn("Recency 2d Security Intern", page_7d)
+            self.assertIn("Recency 5d ML Intern", page_7d)
+            self.assertIn("Recency Updated Only Intern", page_7d)
+            self.assertNotIn("Recency 20d ML Intern", page_7d)
+            self.assertNotIn("Recency 45d ML Intern", page_7d)
+
+            # 30d filter
+            page_30d = self.page("/internships?source=recency-feed&posted=30d")
+            self.assertIn("Recency 20d ML Intern", page_30d)
+            self.assertNotIn("Recency 45d ML Intern", page_30d)
+
+        self.assertEqual(
+            form_destination("/internships?posted=7d&sort=newest"),
+            "/internships?posted=7d&sort=newest",
+        )
+
+    def test_low_quality_posts_filtered_from_catalog_but_retained_in_saved(self):
+        with self.product.store() as store:
+            store.refresh("quality-feed", [
+                dict(
+                    url=JOB + "ngo-spam",
+                    title="Web Development Intern",
+                    company="InAmigos Foundation",
+                    employment="internship",
+                    eligibility="india",
+                    category="machine-learning",
+                    description="Unpaid internship in community outreach.",
+                    published_at="2026-12-10T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "ai-video-spam",
+                    title="AI Video Generation Intern",
+                    company="Creative Studio",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    description="Create generative AI videos for social media.",
+                    published_at="2026-12-10T11:00:00Z",
+                ),
+                dict(
+                    url=JOB + "campus-spam",
+                    title="IIT Delhi - ML Intern",
+                    company="BigTech",
+                    employment="internship",
+                    eligibility="india",
+                    category="machine-learning",
+                    description="Campus internship for IIT Delhi students.",
+                    published_at="2026-12-10T12:00:00Z",
+                ),
+                dict(
+                    url=JOB + "trainer-spam",
+                    title="Python Coding Contractor",
+                    company="DataAnnotation.tech",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    pay="$40/hr",
+                    description="Evaluate AI responses.",
+                    published_at="2026-12-10T13:00:00Z",
+                ),
+                dict(
+                    url=JOB + "legit-ml",
+                    title="ML Research Intern",
+                    company="Linux Foundation",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="machine-learning",
+                    pay="$3,000/mo",
+                    description="Build PyTorch evaluation benchmarks in Python.",
+                    published_at="2026-12-10T14:00:00Z",
+                ),
+            ])
+            store.set_saved(JOB + "ai-video-spam", True)
+
+        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work"):
+            html = self.page(f"{route}?source=quality-feed")
+            self.assertNotIn("InAmigos Foundation", html)
+            self.assertNotIn("AI Video Generation Intern", html)
+            self.assertNotIn("IIT Delhi - ML Intern", html)
+            self.assertNotIn("Python Coding Contractor", html)
+
+        intern_html = self.page("/internships?source=quality-feed")
+        self.assertIn("ML Research Intern", intern_html)
+
+        # Previously bookmarked item remains accessible on /saved.
+        saved_html = self.page("/saved")
+        self.assertIn("AI Video Generation Intern", saved_html)
+
+    def test_sources_section_sorts_by_health_and_renders_filter_bar(self):
+        with self.product.store() as store:
+            store.refresh("greenhouse:low-yield", [
+                dict(url=JOB + "ly-1", title="ML Role 1", category="machine-learning"),
+                dict(url=JOB + "ly-2", title="ML Role 2", category="machine-learning"),
+            ])
+            store.refresh("greenhouse:high-yield", [
+                dict(url=f"{JOB}hy-{i}", title=f"ML High {i}", category="machine-learning")
+                for i in range(5)
+            ])
+            store.refresh("greenhouse:zero-yield", [])
+            store.record_failure("greenhouse:alpha-outage", "HTTP 503")
+
+        html = self.page("/sources")
+        self.assertIn("<dt>Latest check succeeded</dt><dd>3 of 6 sources</dd>", html)
+        self.assertIn("<dt>Active yielding sources</dt><dd>2</dd>", html)
+        self.assertIn("<dt>Outages</dt><dd>2</dd>", html)
+        self.assertIn('class="sources-filter"', html)
+        self.assertIn('id="source-search"', html)
+        self.assertIn('data-source-filter="all"', html)
+        self.assertIn('data-source-filter="yielding"', html)
+        self.assertIn('data-source-filter="error"', html)
+        self.assertIn('data-source-filter="zero"', html)
+
+        # Cards ordered: outages first (fixture, greenhouse:alpha-outage),
+        # then yielding desc by count (high-yield=5, low-yield=2),
+        # then zero-yield (zero-yield=0), then pending (greenhouse:pending).
+        card_names = re.findall(r'<article class="source"[^>]*>.*?<h3>([^<]+)</h3>', html, re.S)
+        self.assertEqual(
+            card_names,
+            [
+                "fixture",
+                "greenhouse:alpha-outage",
+                "greenhouse:high-yield",
+                "greenhouse:low-yield",
+                "greenhouse:zero-yield",
+                "greenhouse:pending",
+            ],
+        )
 
 
 @unittest.skipUnless(os.environ.get("WORKSPACE_CHROMIUM") == "1", "opt in with WORKSPACE_CHROMIUM=1")
