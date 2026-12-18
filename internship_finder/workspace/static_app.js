@@ -34,6 +34,16 @@
   ];
 
   const PAY_FILTER_OPTIONS = ["paid", "unpaid", "unspecified"];
+  const POSTED_FILTER_OPTIONS = ["24h", "3d", "7d", "14d", "30d"];
+  const POSTED_WINDOW_MS = {
+    "24h": 24 * 60 * 60 * 1000,
+    "3d": 3 * 24 * 60 * 60 * 1000,
+    "7d": 7 * 24 * 60 * 60 * 1000,
+    "14d": 14 * 24 * 60 * 60 * 1000,
+    "30d": 30 * 24 * 60 * 60 * 1000,
+  };
+  const NEW_BADGE_WINDOW_MS = 3 * 86400 * 1000;
+  const FUTURE_SKEW_MS = 3600 * 1000;
 
   const SORT_OPTIONS = [
     ["random", "Random order"],
@@ -71,6 +81,7 @@
     ["experience", "Experience level"],
     ["pay", "Pay"],
     ["applied", "Application status"],
+    ["posted", "Posted"],
     ["freshness", "Listing status"],
   ];
 
@@ -256,6 +267,11 @@
       "bengaluru-hybrid": "Bengaluru hybrid",
       "non-entry": "Not entry level",
       phd: "PhD / Doctoral",
+      "24h": "Last 24 hours",
+      "3d": "Last 3 days",
+      "7d": "Last 7 days",
+      "14d": "Last 14 days",
+      "30d": "Last 30 days",
     };
     if (map[value]) return map[value];
     const clean = String(value || "").replace(/-/g, " ");
@@ -901,6 +917,28 @@
     return job.stale ? "stale" : "current";
   }
 
+  function matchesPosted(job, selected, nowSec = Date.now() / 1000) {
+    if (!selected) return true;
+    const windowMs = POSTED_WINDOW_MS[selected];
+    if (!windowMs) return false;
+    if (!job || typeof job !== "object") return false;
+    const tier = typeof job.pub_tier === "number" ? job.pub_tier : 3;
+    const pubMs = typeof job.pub_ms === "number" && Number.isFinite(job.pub_ms) ? job.pub_ms : 0;
+    if (tier >= 3 || pubMs <= 0) return false;
+    const effectiveNow = typeof nowSec === "number" && Number.isFinite(nowSec) ? nowSec : Date.now() / 1000;
+    const ageMs = effectiveNow * 1000 - pubMs;
+    return ageMs >= -FUTURE_SKEW_MS && ageMs <= windowMs;
+  }
+
+  function isFreshListing(job, nowSec = Date.now() / 1000) {
+    if (!job || job.pub_tier !== 0) return false;
+    const pubMs = typeof job.pub_ms === "number" && Number.isFinite(job.pub_ms) ? job.pub_ms : 0;
+    if (pubMs <= 0) return false;
+    const effectiveNow = typeof nowSec === "number" && Number.isFinite(nowSec) ? nowSec : Date.now() / 1000;
+    const ageMs = effectiveNow * 1000 - pubMs;
+    return ageMs >= -FUTURE_SKEW_MS && ageMs <= NEW_BADGE_WINDOW_MS;
+  }
+
   // Routing via URL hash (#/path?query)
   function parseRoute(rawHash) {
     const source = typeof rawHash === "string" ? rawHash : (window.location.hash || "#/");
@@ -1053,7 +1091,11 @@
     const exp = job.experience || "unspecified";
     const pay = job.pay || { status: "unspecified", label: "" };
 
-    const tags = [["type", emp]];
+    const tags = [];
+    if (isFreshListing(job, nowSec)) {
+      tags.push(["fresh-badge", "New"]);
+    }
+    tags.push(["type", emp]);
     if (cat) tags.push(["", cat]);
     if (exp !== "unspecified") {
       tags.push([exp === "phd" ? "experience phd" : "experience", optionLabel(exp)]);
@@ -1091,12 +1133,76 @@
 </article>`;
   }
 
+  function sourceCategory(source) {
+    if (source?.status === "error") return "error";
+    if (source?.status === "ok") {
+      return typeof source.count === "number" && source.count > 0 ? "yielding" : "zero";
+    }
+    return "pending";
+  }
+
+  function sortSources(sources) {
+    const rank = { error: 0, yielding: 1, zero: 2, pending: 3 };
+    return sources.slice().sort((a, b) => {
+      const ca = sourceCategory(a);
+      const cb = sourceCategory(b);
+      if (rank[ca] !== rank[cb]) return rank[ca] - rank[cb];
+      if (ca === "yielding") {
+        const diff = (b.count || 0) - (a.count || 0);
+        if (diff !== 0) return diff;
+      }
+      return String(a?.source || "").localeCompare(String(b?.source || ""));
+    });
+  }
+
+  function applySourcesFilter() {
+    const section = document.querySelector("#sources");
+    if (!section) return;
+    const filterBar = section.querySelector(".sources-filter");
+    const grid = section.querySelector(".source-grid");
+    if (!filterBar || !grid) return;
+
+    const searchInput = filterBar.querySelector("#source-search");
+    const query = (searchInput?.value || "").trim().toLowerCase();
+    const activeBtn = filterBar.querySelector("button.is-active, button[aria-pressed=\"true\"]");
+    const activeFilter = (activeBtn?.dataset.sourceFilter || "all").toLowerCase();
+
+    const cards = Array.from(grid.querySelectorAll(".source"));
+    let visible = 0;
+    for (const card of cards) {
+      const state = (card.dataset.state || "").toLowerCase();
+      const matchesStatus = activeFilter === "all" || state === activeFilter;
+      let matchesQuery = true;
+      if (query) {
+        const name = card.dataset.source || card.querySelector("h3")?.textContent || "";
+        const err = card.querySelector(".error")?.textContent || "";
+        matchesQuery = `${name} ${err}`.toLowerCase().includes(query);
+      }
+      const show = matchesStatus && matchesQuery;
+      card.hidden = !show;
+      if (show) visible += 1;
+    }
+
+    const statusEl = section.querySelector("#sources-filter-status");
+    if (statusEl) {
+      statusEl.textContent = `Showing ${visible} of ${cards.length} sources`;
+    }
+    const emptyEl = section.querySelector(".sources-empty");
+    if (emptyEl) {
+      emptyEl.hidden = cards.length === 0 || visible > 0;
+    }
+  }
+
   function renderSourcesView(data) {
     const nowSec = Date.now() / 1000;
     const interval = data?.refresh_interval || 10 * 60 * 60;
     const hours = Math.max(1, Math.round(interval / 3600));
-    const sources = Array.isArray(data?.sources) ? data.sources : [];
+    const rawSources = Array.isArray(data?.sources) ? data.sources : [];
+    const sources = sortSources(rawSources);
     const succeeded = sources.filter((s) => s.status === "ok").length;
+    const yieldingCount = sources.filter((s) => s.status === "ok" && typeof s.count === "number" && s.count > 0).length;
+    const outageCount = sources.filter((s) => s.status === "error").length;
+    const zeroYieldCount = sources.filter((s) => s.status === "ok" && !(typeof s.count === "number" && s.count > 0)).length;
     const counts = data?.counts || { listings: catalogJobs.length, missing_dates: 0, multiple_sources: 0 };
     const refreshed = data?.last_refresh ? formatEpoch(data.last_refresh) : "Never";
     let nextDue = data?.next_due ? formatEpoch(data.next_due) : "Due now";
@@ -1116,6 +1222,7 @@
             error: ["Source outage", "attention"],
             pending: ["Awaiting first refresh", ""],
           }[source.status] || ["Unknown", ""];
+        const state = sourceCategory(source);
         let fresh = "Unknown";
         if (source.last_success) {
           const parsed = new Date(source.last_success);
@@ -1125,9 +1232,10 @@
           }
         }
         const count = source.count !== null && source.count !== undefined ? source.count : "Unknown";
+        const countAttr = typeof source.count === "number" ? String(source.count) : "";
         const err = source.error ? `<p class="error">${escapeHtml(source.error)}</p>` : "";
         return `
-<article class="source">
+<article class="source" data-source="${escapeHtml(String(source.source || "").toLowerCase())}" data-status="${escapeHtml(source.status || "")}" data-state="${escapeHtml(state)}" data-count="${escapeHtml(countAttr)}">
   <div class="tags"><span class="${statusMeta[1]}">${statusMeta[0]}</span></div>
   <h3>${escapeHtml(source.source)}</h3>
   <dl>
@@ -1154,6 +1262,8 @@
       <dt>Last refresh</dt><dd>${refreshed}</dd>
       <dt>Next due</dt><dd>${nextDue}</dd>
       <dt>Latest check succeeded</dt><dd>${succeeded} of ${sources.length} sources</dd>
+      <dt>Active yielding sources</dt><dd>${yieldingCount}</dd>
+      <dt>Outages</dt><dd>${outageCount}</dd>
       <dt>Current listings</dt><dd>${escapeHtml(counts.listings)}</dd>
       <dt>Missing publication dates</dt><dd>${escapeHtml(counts.missing_dates)}</dd>
       <dt>Listings found on multiple sources</dt><dd>${escapeHtml(counts.multiple_sources)}</dd>
@@ -1161,7 +1271,21 @@
     <p class="meta">Sources with failed attempts keep their last successful snapshot. Snapshot generated ${formatUtcDate(data?.generated_at, true)}.</p>
     ${data?.error ? `<p class="error" role="status">${escapeHtml(data.error)}</p>` : ""}
   </div>
+  <div class="sources-filter" role="region" aria-label="Filter sources">
+    <label class="sources-search-label" for="source-search">
+      <span class="sr-only">Search sources</span>
+      <input type="search" id="source-search" placeholder="Filter ${sources.length} sources by name or error..." autocomplete="off">
+    </label>
+    <div class="sources-filter-buttons" role="group" aria-label="Filter sources by status">
+      <button type="button" class="source-filter-btn is-active" data-source-filter="all" aria-pressed="true">All (${sources.length})</button>
+      <button type="button" class="source-filter-btn" data-source-filter="yielding" aria-pressed="false">Yielding (${yieldingCount})</button>
+      <button type="button" class="source-filter-btn" data-source-filter="error" aria-pressed="false">Outages (${outageCount})</button>
+      <button type="button" class="source-filter-btn" data-source-filter="zero" aria-pressed="false">Zero yield (${zeroYieldCount})</button>
+    </div>
+    <p class="meta sources-filter-count" id="sources-filter-status" role="status">Showing ${sources.length} of ${sources.length} sources</p>
+  </div>
   <div class="source-grid">${cards || "<p>No sources have reported yet.</p>"}</div>
+  <p class="panel sources-empty" hidden>No sources match this filter.</p>
 </section>`;
   }
 
@@ -1263,6 +1387,9 @@
       } else if (key === "pay") {
         values = [...PAY_FILTER_OPTIONS];
         if (selected[key] && !values.includes(selected[key])) values.push(selected[key]);
+      } else if (key === "posted") {
+        values = [...POSTED_FILTER_OPTIONS];
+        if (selected[key] && !values.includes(selected[key])) values.push(selected[key]);
       } else {
         const set = new Set(optionSets[key]);
         if (selected[key]) set.add(selected[key]);
@@ -1304,6 +1431,7 @@
         }
       }
       if (selected.pay && (job.pay?.status || "unspecified") !== selected.pay) return false;
+      if (selected.posted && !matchesPosted(job, selected.posted, nowSec)) return false;
       return matchesSearch(job, parsedSearch);
     });
 
@@ -1533,6 +1661,27 @@ ${heading}
 
       if (target.closest("#reload-catalog-btn")) {
         loadData(true);
+        return;
+      }
+
+      const sourceFilterBtn = target.closest(".sources-filter button[data-source-filter]");
+      if (sourceFilterBtn) {
+        const filterBar = sourceFilterBtn.closest(".sources-filter");
+        if (filterBar) {
+          for (const btn of filterBar.querySelectorAll("button[data-source-filter]")) {
+            const active = btn === sourceFilterBtn;
+            btn.classList.toggle("is-active", active);
+            btn.setAttribute("aria-pressed", active ? "true" : "false");
+          }
+        }
+        applySourcesFilter();
+      }
+    });
+
+    document.addEventListener("input", (event) => {
+      const target = event.target;
+      if (target instanceof HTMLInputElement && target.id === "source-search") {
+        applySourcesFilter();
       }
     });
 
@@ -1645,11 +1794,13 @@ ${heading}
       parseRoute,
       parseSearchQuery,
       matchesSearch,
+      matchesPosted,
       sortJobs,
       optionLabel,
       safeHttpUrl,
       renderListingCard,
       renderCatalogView,
+      renderSourcesView,
       showToast,
     };
   }
