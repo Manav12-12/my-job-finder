@@ -6,7 +6,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
-from internship_finder.storage import Store, dedupe_listings
+from internship_finder.storage import Store, dedupe_listings, listing_fingerprint
 
 
 URL = "https://example.org/jobs/1"
@@ -665,3 +665,323 @@ class StorageTests(unittest.TestCase):
         self.assertTrue(by_url["https://a.example/1"]["applied"])
         self.assertTrue(by_url["https://a.example/3"]["dismissed"])
         self.assertFalse(by_url["https://a.example/5"]["dismissed"])
+
+    def test_multi_source_sequential_refreshes_reuse_cached_index_and_preserve_state(self):
+        # Pre-seed an existing catalog so reopening exercises _backfill_and_consolidate -> cache handoff
+        with self.open_store() as seed_store:
+            with patch("internship_finder.storage._NOW", "'2026-12-01T08:00:00.000Z'"):
+                seed_store.refresh("seed_src", [
+                    {
+                        "url": "https://seed.example/jobs/1",
+                        "apply_url": "https://boards.greenhouse.io/acme/jobs/42",
+                        "title": "ML Research Intern",
+                        "company": "Acme Inc.",
+                        "published_at": "2026-12-01T06:00:00Z",
+                        "description": "Initial summary.",
+                    },
+                    {
+                        "url": "https://seed.example/jobs/2",
+                        "title": "Undated Security Intern",
+                        "company": "Beta Labs",
+                    },
+                    {
+                        "url": "https://seed.example/jobs/3",
+                        "title": "Dismissed AI Intern",
+                        "company": "Gamma Corp",
+                        "published_at": "2026-12-01T05:00:00Z",
+                    },
+                ])
+            seed_store.set_applied("https://seed.example/jobs/1", True)
+            seed_store.set_saved("https://seed.example/jobs/2", True)
+            seed_store.set_dismissed("https://seed.example/jobs/3", True)
+
+        with self.open_store() as store:
+            self.assertIsNotNone(store._index_by_url)
+            self.assertIsNotNone(store._index_by_fp)
+            self.assertIsNotNone(store._index_by_apply)
+
+            full_job_scans: list[str] = []
+
+            def trace(sql: str) -> None:
+                normalized = " ".join(sql.split()).upper()
+                if normalized.startswith("SELECT ") and " FROM JOBS" in normalized:
+                    full_job_scans.append(normalized)
+
+            store._connection.set_trace_callback(trace)
+
+            # Refresh 250 distinct sources on the same Store instance without rescanning jobs
+            with patch("internship_finder.storage._NOW", "'2026-12-05T10:00:00.000Z'"):
+                for i in range(250):
+                    batch = [
+                        {
+                            "url": f"https://src-{i}.example/jobs/{i}",
+                            "title": f"Role {i}",
+                            "company": f"Company {i}",
+                            "published_at": "2026-12-05T09:00:00Z",
+                        }
+                    ]
+                    if i == 0:
+                        # Repost matching by fingerprint with bumped published_at and richer description
+                        batch.append({
+                            "url": "https://src-0.example/repost/ml",
+                            "title": "ML Research Intern (Remote)",
+                            "company": "Acme",
+                            "published_at": "2026-12-05T09:30:00Z",
+                            "description": "Much richer description from repost source.",
+                        })
+                    elif i == 1:
+                        # Repost matching by apply_url
+                        batch.append({
+                            "url": "https://src-1.example/agg/ml",
+                            "apply_url": "https://boards.greenhouse.io/acme/jobs/42?utm_source=agg",
+                            "title": "Machine Learning Intern Role",
+                            "company": "Aggregator",
+                            "published_at": "2026-12-05T09:45:00Z",
+                        })
+                    elif i == 2:
+                        # Same URL undated listing reseen with later published_at (> first_seen)
+                        batch.append({
+                            "url": "https://seed.example/jobs/2",
+                            "title": "Undated Security Intern",
+                            "company": "Beta Labs",
+                            "published_at": "2026-12-05T09:00:00Z",
+                        })
+                    elif i == 3:
+                        # Repost of dismissed listing
+                        batch.append({
+                            "url": "https://src-3.example/repost/dismissed",
+                            "title": "Dismissed AI Intern - India",
+                            "company": "Gamma",
+                            "published_at": "2026-12-05T09:15:00Z",
+                        })
+                    elif i == 10:
+                        # Repost of Role 0 introduced earlier in this same Store lifecycle
+                        batch.append({
+                            "url": "https://src-10.example/repost/role0",
+                            "title": "Role 0 [Remote]",
+                            "company": "Company 0",
+                            "published_at": "2026-12-05T09:50:00Z",
+                        })
+                    store.refresh(f"src_{i}", batch)
+
+            # Full jobs table must not have been scanned during the 250 refreshes
+            self.assertEqual(full_job_scans, [])
+
+            # Also verify lazy load scans at most once when starting from an invalidated index
+            store._invalidate_index()
+            for i in range(5):
+                store.refresh(f"lazy_src_{i}", [{
+                    "url": f"https://lazy-{i}.example/jobs/{i}",
+                    "title": f"Lazy Role {i}",
+                    "company": f"Lazy Co {i}",
+                }])
+            self.assertEqual(len(full_job_scans), 1)
+            store._connection.set_trace_callback(None)
+
+            all_jobs = {job["url"]: job for job in store.jobs(include_dismissed=True)}
+            # 3 seed jobs + 250 src jobs + 5 lazy jobs = 258 unique canonical URLs
+            self.assertEqual(len(all_jobs), 258)
+
+            ml = all_jobs["https://seed.example/jobs/1"]
+            self.assertEqual(ml["sources"], ["seed_src", "src_0", "src_1"])
+            self.assertEqual(ml["published_at"], "2026-12-01T06:00:00Z")
+            self.assertEqual(ml["first_seen"], "2026-12-01T08:00:00.000Z")
+            self.assertTrue(ml["applied"])
+            self.assertTrue(ml["saved"])
+            self.assertFalse(ml["dismissed"])
+            self.assertIn("Much richer description", ml["description"])
+
+            undated = all_jobs["https://seed.example/jobs/2"]
+            self.assertNotIn("published_at", undated)
+            self.assertEqual(undated["first_seen"], "2026-12-01T08:00:00.000Z")
+            self.assertTrue(undated["saved"])
+            self.assertFalse(undated["applied"])
+            self.assertEqual(undated["sources"], ["seed_src", "src_2"])
+
+            dismissed = all_jobs["https://seed.example/jobs/3"]
+            self.assertTrue(dismissed["dismissed"])
+            self.assertEqual(dismissed["sources"], ["seed_src", "src_3"])
+            self.assertEqual(dismissed["published_at"], "2026-12-01T05:00:00Z")
+
+            role0 = all_jobs["https://src-0.example/jobs/0"]
+            self.assertEqual(role0["sources"], ["src_0", "src_10"])
+            self.assertEqual(role0["published_at"], "2026-12-05T09:00:00Z")
+            self.assertEqual(role0["first_seen"], "2026-12-05T10:00:00.000Z")
+
+    def test_refresh_rollback_invalidates_cached_index_and_reloads_cleanly(self):
+        with self.open_store() as store:
+            with patch("internship_finder.storage._NOW", "'2026-12-01T08:00:00.000Z'"):
+                store.refresh("source_a", [{
+                    "url": "https://a.example/jobs/1",
+                    "title": "ML Intern",
+                    "company": "Acme",
+                    "published_at": "2026-12-01T07:00:00Z",
+                    "description": "Committed description",
+                }])
+
+            # Trigger an exception mid-transaction after in-memory index mutations:
+            # job/1 is mutated in-memory and job/2 is staged for insert, then json.dumps fails.
+            with self.assertRaises(TypeError):
+                store.refresh("source_b", [
+                    {
+                        "url": "https://a.example/jobs/1",
+                        "title": "ML Intern",
+                        "company": "Acme",
+                        "description": "Uncommitted description that must roll back",
+                    },
+                    {
+                        "url": "https://b.example/jobs/2",
+                        "title": "Ghost Role",
+                        "company": "Ghost Co",
+                        "unserializable": object(),
+                    },
+                ])
+
+            # Cache must be invalidated on rollback
+            self.assertIsNone(store._index_by_url)
+            self.assertIsNone(store._index_by_fp)
+            self.assertIsNone(store._index_by_apply)
+
+            # Database must contain only the committed state
+            jobs_after_rollback = store.jobs()
+            self.assertEqual(len(jobs_after_rollback), 1)
+            self.assertEqual(jobs_after_rollback[0]["url"], "https://a.example/jobs/1")
+            self.assertEqual(jobs_after_rollback[0]["description"], "Committed description")
+            self.assertEqual(jobs_after_rollback[0]["sources"], ["source_a"])
+
+            # Subsequent refresh reloads cache cleanly and does not see Ghost Role
+            with patch("internship_finder.storage._NOW", "'2026-12-02T09:00:00.000Z'"):
+                store.refresh("source_c", [{
+                    "url": "https://c.example/jobs/2-real",
+                    "title": "Ghost Role",
+                    "company": "Ghost Co",
+                    "published_at": "2026-12-02T08:00:00Z",
+                }])
+
+            self.assertIsNotNone(store._index_by_url)
+            by_url = {job["url"]: job for job in store.jobs()}
+            self.assertEqual(set(by_url), {"https://a.example/jobs/1", "https://c.example/jobs/2-real"})
+            self.assertEqual(by_url["https://a.example/jobs/1"]["description"], "Committed description")
+            self.assertEqual(by_url["https://c.example/jobs/2-real"]["first_seen"], "2026-12-02T09:00:00.000Z")
+
+            # Also verify rollback on a SQLite error (e.g. trigger aborting insert)
+            store._connection.execute(
+                """
+                CREATE TEMP TRIGGER abort_bad_job
+                BEFORE INSERT ON jobs
+                WHEN NEW.url = 'https://bad.example/abort'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated db failure');
+                END;
+                """
+            )
+            with self.assertRaises(sqlite3.IntegrityError):
+                store.refresh("source_d", [
+                    {
+                        "url": "https://d.example/jobs/transient",
+                        "title": "Transient Role",
+                        "company": "Temp Co",
+                    },
+                    {
+                        "url": "https://bad.example/abort",
+                        "title": "Trigger Role",
+                        "company": "Fail Co",
+                    },
+                ])
+
+            self.assertIsNone(store._index_by_url)
+            self.assertIsNone(store._index_by_fp)
+            self.assertIsNone(store._index_by_apply)
+            self.assertEqual(
+                {job["url"] for job in store.jobs()},
+                {"https://a.example/jobs/1", "https://c.example/jobs/2-real"},
+            )
+
+    def test_listing_fingerprint_collapses_trailing_workplace_and_location_noise(self):
+        base = listing_fingerprint({"company": "Acme Inc.", "title": "ML Research Intern"})
+        self.assertEqual(base, "acme|ml research intern")
+
+        variants = [
+            "ML Research Intern (Remote)",
+            "ML Research Intern [Remote]",
+            "ML Research Intern - Remote",
+            "ML Research Intern | Remote",
+            "ML Research Intern, Remote",
+            "ML Research Intern (100% Remote)",
+            "ML Research Intern (Fully Remote)",
+            "ML Research Intern (WFH)",
+            "ML Research Intern [WFH]",
+            "ML Research Intern - WFH",
+            "ML Research Intern (Work From Home)",
+            "ML Research Intern (India)",
+            "ML Research Intern [India]",
+            "ML Research Intern - India",
+            "ML Research Intern (Remote, India)",
+            "ML Research Intern (India - Remote)",
+            "ML Research Intern (Remote) - India",
+            "ML Research Intern - India (Remote)",
+            "ML Research Intern (Remote) (Repost)",
+            "ML Research Intern (Repost) - India",
+            "ML Research Intern (Worldwide)",
+        ]
+        for title in variants:
+            with self.subTest(title=title):
+                self.assertEqual(
+                    listing_fingerprint({"company": "Acme", "title": title}),
+                    base,
+                )
+
+        # Distinct titles and non-noise suffixes must remain separate and non-empty
+        self.assertNotEqual(
+            listing_fingerprint({"company": "Acme", "title": "ML Research Intern (US Only)"}),
+            base,
+        )
+        self.assertNotEqual(
+            listing_fingerprint({"company": "Acme", "title": "ML Research Intern (Remote - US)"}),
+            base,
+        )
+        self.assertNotEqual(
+            listing_fingerprint({"company": "Acme", "title": "ML Research Intern (Summer 2027)"}),
+            base,
+        )
+        self.assertEqual(
+            listing_fingerprint({"company": "Acme", "title": "Remote ML Research Intern"}),
+            "acme|remote ml research intern",
+        )
+        self.assertEqual(
+            listing_fingerprint({"company": "Acme", "title": "(Remote)"}),
+            "acme|remote",
+        )
+
+        # Verify end-to-end Store.refresh() collapses trailing (Remote) / - India reposts
+        with self.open_store() as store:
+            store.refresh("board_a", [{
+                "url": "https://board-a.example/jobs/1",
+                "title": "Security Analyst Intern",
+                "company": "Shield Labs",
+                "published_at": "2026-12-01T08:00:00Z",
+            }])
+            store.refresh("board_b", [{
+                "url": "https://board-b.example/jobs/2",
+                "title": "Security Analyst Intern (Remote)",
+                "company": "Shield Labs",
+                "published_at": "2026-12-05T08:00:00Z",
+            }])
+            store.refresh("board_c", [{
+                "url": "https://board-c.example/jobs/3",
+                "title": "Security Analyst Intern - India",
+                "company": "Shield Labs Ltd.",
+                "published_at": "2026-12-06T08:00:00Z",
+            }])
+            store.refresh("board_d", [{
+                "url": "https://board-d.example/jobs/4",
+                "title": "Security Analyst Intern (WFH)",
+                "company": "Shield Labs",
+                "published_at": "2026-12-07T08:00:00Z",
+            }])
+
+            jobs = store.jobs()
+            self.assertEqual(len(jobs), 1)
+            self.assertEqual(jobs[0]["url"], "https://board-a.example/jobs/1")
+            self.assertEqual(jobs[0]["sources"], ["board_a", "board_b", "board_c", "board_d"])
+            self.assertEqual(jobs[0]["published_at"], "2026-12-01T08:00:00Z")
