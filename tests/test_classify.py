@@ -2,20 +2,26 @@
 
 import json
 import unittest
+from datetime import datetime, timezone
 
 from internship_finder.classify import (
     EXPERIENCE_FILTER_OPTIONS,
     PAY_FILTER_OPTIONS,
+    POSTED_FILTER_OPTIONS,
     SORT_OPTIONS,
     apply_cursor,
     compact_location,
     experience_level,
+    is_fresh_listing,
+    is_low_quality_listing,
+    is_low_quality_post,
     is_non_listing_post,
     is_non_listing_text,
     is_remote_listing,
     is_specialized_category,
     matches_experience,
     matches_pay,
+    matches_posted,
     pay_info,
     sort_entries,
 )
@@ -506,6 +512,99 @@ class PayClassificationTests(unittest.TestCase):
         self.assertFalse(matches_pay(paid, "unpaid"))
         self.assertTrue(matches_pay(unpaid, "unpaid"))
         self.assertTrue(matches_pay(unspecified, "unspecified"))
+
+    def test_celonis_volunteer_pto_and_benefit_guards_not_unpaid(self):
+        non_unpaid_descriptions = [
+            "Employees receive paid time off to volunteer for community and environmental causes.",
+            "Take PTO to volunteer with local nonprofits.",
+            "Every team member gets time off to volunteer each quarter.",
+            "We provide 2 days to volunteer and give back.",
+            "Enjoy 16 hours to volunteer annually.",
+            "Get an opportunity to volunteer during work hours.",
+            "Support company volunteer for community initiatives.",
+            "Join our volunteer for charity program.",
+            "Participate in volunteer for nonprofit projects.",
+            "Help with volunteer for environmental cleanups.",
+            "Company-sponsored volunteer efforts throughout the year.",
+            "Regular team volunteer activities and social impact.",
+            "Access global volunteer opportunities across offices.",
+            "Quarterly volunteer events hosted by ERGs.",
+            "Team volunteer work with local STEM schools.",
+        ]
+        for desc in non_unpaid_descriptions:
+            with self.subTest(desc=desc):
+                result = pay_info({"title": "AI Solutions Intern", "company": "Celonis", "description": desc})
+                self.assertNotEqual(result["status"], "unpaid")
+                self.assertEqual(result["status"], "unspecified")
+
+        # Real unpaid volunteer roles must still be flagged as unpaid.
+        for job in (
+            {"title": "Volunteer Software Developer"},
+            {"title": "AI Intern", "description": "This is a volunteer role with academic credit only."},
+        ):
+            with self.subTest(unpaid_job=job):
+                self.assertEqual(pay_info(job)["status"], "unpaid")
+
+    def test_guidepoint_hsa_and_benefit_contributions_not_salary(self):
+        non_salary_descriptions = [
+            "GPS will contribute in 4 equal quarterly installments: ($850 per EE annually / $1750 per family annually",
+            "Health Savings Account (HSA): employer contribution of $4,150 per family annually.",
+            "FSA healthcare employer contribution up to $3,200/yr.",
+            "401(k) employer contribution up to $6,500 per year.",
+            "401k match: we contribute $4,000 annually toward retirement.",
+            "Employer will contribute $3,500 per employee annually.",
+            "Commuter allowance of $300/mo for public transit.",
+            "Cell phone and internet reimbursement up to $150/mo.",
+            "Annual wellness allowance of $3,600/yr.",
+            "Equipment and home office setup budget of $4,000/yr.",
+            "Tuition reimbursement up to $5,250 per year.",
+            "Education assistance of $4,000 annually for courses.",
+            "Childcare support up to $5,000/yr for working parents.",
+            "Annual stipend for gym membership: $1,200/yr.",
+            "We provide $1,500/yr for conferences.",
+            "Allowance of €2,400/yr for travel.",
+            "Grant of £1,800 per year.",
+        ]
+        for desc in non_salary_descriptions:
+            with self.subTest(desc=desc):
+                result = pay_info({"title": "Security Engineer", "company": "GuidePoint Security", "description": desc})
+                self.assertIsNone(result["amount"])
+
+        # Exact GuidePoint wording must remain unspecified (not paid with $850/yr).
+        self.assertEqual(
+            pay_info({
+                "title": "Cybersecurity Intern",
+                "company": "GuidePoint Security",
+                "description": (
+                    "GPS will contribute in 4 equal quarterly installments: "
+                    "($850 per EE annually / $1750 per family annually"
+                ),
+            }),
+            {"status": "unspecified", "amount": None, "label": ""},
+        )
+
+        # Real salary alongside HSA/401k/tuition perks must still extract the real salary.
+        self.assertEqual(
+            pay_info({
+                "description": (
+                    "GPS will contribute in 4 equal quarterly installments: "
+                    "($850 per EE annually / $1750 per family annually). "
+                    "Base salary: $115,000/yr."
+                ),
+            }),
+            {"status": "paid", "amount": 115000, "label": "$115k/yr"},
+        )
+        self.assertEqual(
+            pay_info({
+                "description": "Base salary: $130,000/yr with HSA, 401(k), and $5,000 tuition reimbursement.",
+            }),
+            {"status": "paid", "amount": 130000, "label": "$130k/yr"},
+        )
+        # Dedicated salary field is not rejected by the non-dedicated <3000 annual guard.
+        self.assertEqual(
+            pay_info({"salary": "$2,400/yr"}),
+            {"status": "paid", "amount": 2400, "label": "$2.4k/yr"},
+        )
 
 
 class SortingAndCursorTests(unittest.TestCase):
@@ -1065,6 +1164,308 @@ class ListingFilterAndCategoryTests(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertFalse(is_non_listing_text(title, desc, flair))
                 self.assertFalse(is_non_listing_post({"title": title, "description": desc}))
+
+
+class LowQualityFilterTests(unittest.TestCase):
+    def test_rejects_known_ai_training_and_spam_companies(self):
+        spam_companies = [
+            "DataAnnotation",
+            "DataAnnotation.tech",
+            "Remotasks",
+            "Mindrift",
+            "Alignerr",
+            "Outlier",
+            "Outlier AI",
+            "Micro1",
+            "Mercor",
+            "Turing",
+            "Turing.com",
+            "Cloud Counselage",
+            "InAmigos Foundation",
+            "Queens Of Change Foundation",
+            "Women First India Foundation",
+            "Basti Ki Pathshala Foundation",
+            "NayePankh Foundation",
+            "Pledge India Foundation",
+            "Hope Behind Tails Foundation",
+            "She Can Foundation",
+            "Tare Zameen Foundation",
+            "Ladli Foundation",
+            "Unessa Foundation",
+            "OfPeople Foundation",
+        ]
+        for company in spam_companies:
+            with self.subTest(company=company):
+                self.assertTrue(is_low_quality_listing("Software Engineering Intern", company, "Build Python tools."))
+                self.assertTrue(is_low_quality_post({"title": "Software Engineering Intern", "company": company}))
+
+        # Conditional spam companies: G2i (when AI training) and Askable (when AI coding tasks).
+        self.assertTrue(
+            is_low_quality_listing("Python Developer for AI Training", "G2i", "Evaluate LLM code outputs with RLHF.")
+        )
+        self.assertFalse(
+            is_low_quality_listing("Senior React Engineer", "G2i", "Build React and TypeScript web apps for fintech.")
+        )
+        self.assertTrue(
+            is_low_quality_listing("Remote Developer", "Askable", "Complete AI coding tasks for research studies.")
+        )
+        self.assertFalse(
+            is_low_quality_listing("Full Stack Engineer", "Askable", "Build Askable's TypeScript and Node.js platform.")
+        )
+        # Alan Turing Institute must not be confused with Turing spam platform.
+        self.assertFalse(
+            is_low_quality_listing(
+                "ML Research Intern",
+                "The Alan Turing Institute",
+                "Conduct machine learning research using PyTorch and Python.",
+            )
+        )
+
+    def test_ngo_foundation_spam_vs_legitimate_tech_foundations(self):
+        # General unpaid NGO/charity/foundation spam is rejected.
+        self.assertTrue(
+            is_low_quality_listing(
+                "Web Development Intern",
+                "Helping Hands NGO",
+                "Build React websites for our organization.",
+                pay_status="unpaid",
+            )
+        )
+        self.assertTrue(
+            is_low_quality_post({
+                "title": "ML Intern",
+                "company": "Bright Future Trust",
+                "stipend": "Unpaid",
+                "description": "Work on Python scripts.",
+            })
+        )
+        self.assertTrue(
+            is_low_quality_listing(
+                "AI Intern",
+                "Seva Welfare Society",
+                "Unpaid internship with certificate only.",
+            )
+        )
+        self.assertTrue(
+            is_low_quality_listing(
+                "Tech Intern",
+                "Asha Samiti",
+                "Strong English and communication skills needed for fundraising and community outreach.",
+                pay_status="paid",
+            )
+        )
+        self.assertTrue(
+            is_low_quality_listing(
+                "Digital Intern",
+                "Rural Pathshala",
+                "Stipend: ₹0/mo. Help with awareness campaigns.",
+            )
+        )
+
+        # Paid technical role at a non-allowlisted research foundation is allowed.
+        self.assertFalse(
+            is_low_quality_listing(
+                "ML Research Intern",
+                "Climate Science Foundation",
+                "Develop PyTorch deep learning models in Python for satellite imagery.",
+                pay_status="paid",
+            )
+        )
+
+        # Legitimate tech and research foundations must never be rejected as NGO spam.
+        legit_foundations = [
+            "Linux Foundation",
+            "Mozilla Foundation",
+            "Wikimedia Foundation",
+            "Apache Software Foundation",
+            "Python Software Foundation",
+            "Open Source Security Foundation",
+            "Electronic Frontier Foundation",
+            "Signal Foundation",
+            "Allen Institute",
+        ]
+        for company in legit_foundations:
+            with self.subTest(company=company):
+                self.assertFalse(
+                    is_low_quality_listing(
+                        "Software Engineering Intern",
+                        company,
+                        "Unpaid open-source fellowship working on security and distributed systems.",
+                        pay_status="unpaid",
+                    )
+                )
+
+    def test_rejects_low_signal_titles_descriptions_campus_and_fees(self):
+        rejected_cases = [
+            ("AI Trainer - Coding", "SomeCorp", ""),
+            ("LLM Trainer (Python)", "SomeCorp", ""),
+            ("GenAI Model Trainer", "SomeCorp", ""),
+            ("Search Quality Rater", "SomeCorp", ""),
+            ("AI Data Rater", "SomeCorp", ""),
+            ("Data Annotator - Computer Vision", "SomeCorp", ""),
+            ("Image Labeller Intern", "SomeCorp", ""),
+            ("AI Prompt Writer", "SomeCorp", ""),
+            ("AI Content Writer Intern", "SomeCorp", ""),
+            ("AI Video Generation Intern", "SomeCorp", ""),
+            ("AI Video Artist", "SomeCorp", ""),
+            ("AI Video Maker", "SomeCorp", ""),
+            ("Generative AI Video Creator", "SomeCorp", ""),
+            ("Creative Content & AI Intern", "SomeCorp", ""),
+            ("Growth Hacking Intern", "SomeCorp", ""),
+            ("Course Developer - Python & AI", "SomeCorp", ""),
+            ("Curriculum Developer Intern", "SomeCorp", ""),
+            ("National AI Hackathon 2026", "SomeCorp", ""),
+            ("Global Innovation Challenge", "SomeCorp", ""),
+            ("ESG Reporting Intern", "SomeCorp", ""),
+            ("Greenwashing Audit Intern", "SomeCorp", ""),
+            ("Compliance Documentation Intern", "SomeCorp", ""),
+            ("AI Intern", "SomeCorp", "This internship involves compliance documentation only."),
+            ("Product Management Intern", "SomeCorp", ""),
+            ("Product Manager Intern", "SomeCorp", ""),
+            ("AI PM Intern", "SomeCorp", ""),
+            ("Campus Ambassador", "SomeCorp", ""),
+            ("Student Ambassador - AI", "SomeCorp", ""),
+            ("AI Coding Tasks - Remote", "SomeCorp", ""),
+            ("Software Intern", "SomeCorp", "Flexible pay-per-task coding gig."),
+            ("Research Participant", "SomeCorp", "Join our paid research study for developers."),
+            ("ML Internship", "SomeCorp", "Registration fee of ₹999 required to join."),
+            ("Cybersecurity Intern", "SomeCorp", "Fee-based training internship with certification."),
+            ("AI Training Intern", "SomeCorp", "Enrollment fee applies upon selection."),
+            ("BITS Pilani - Software Engineering Intern", "BigTech", ""),
+            ("IIT Delhi - ML Intern", "BigTech", ""),
+            ("Software Engineer Intern (IIT Bombay)", "BigTech", ""),
+            ("IIT Madras Campus Hiring - AI Intern", "BigTech", ""),
+            ("IIT Kanpur - Security Intern", "BigTech", ""),
+            ("IIT Kharagpur - Data Science Intern", "BigTech", ""),
+            ("IIT Roorkee - SWE Intern", "BigTech", ""),
+            ("IIT Guwahati - ML Intern", "BigTech", ""),
+            ("IIT BHU - Software Intern", "BigTech", ""),
+            ("IIT (BHU) Varanasi - AI Intern", "BigTech", ""),
+            ("NIT Surathkal - Backend Intern", "BigTech", ""),
+            ("NIT Trichy - Cyber Intern", "BigTech", ""),
+            ("NIT Warangal - AI Intern", "BigTech", ""),
+            ("High School Intern", "BigTech", ""),
+            ("High School Internship - AI", "BigTech", ""),
+            ("High School ML Research Intern", "BigTech", ""),
+            ("Software Engineering Intern (High School)", "BigTech", ""),
+        ]
+        for title, company, desc in rejected_cases:
+            with self.subTest(title=title, desc=desc):
+                self.assertTrue(is_low_quality_listing(title, company, desc))
+                self.assertTrue(is_low_quality_post({"title": title, "company": company, "description": desc}))
+
+    def test_allows_legitimate_tech_roles_and_negated_fee_mentions(self):
+        allowed_cases = [
+            ("Research Engineer Intern", "Anthropic", "Evaluate frontier models on AI coding tasks using Python and PyTorch."),
+            ("Machine Learning Engineer", "Labelbox", "Build scalable ML pipelines and data labeling infrastructure in Python."),
+            ("Software Engineering Intern", "Snorkel AI", "Develop programmatic data labeling SDKs in Python."),
+            ("Security Engineering Intern", "Chainguard", "Harden container supply chain security with Go and Linux."),
+            ("AI Engineering Intern", "Perplexity", "Optimize RAG retrieval and LLM inference latency."),
+            ("Security Research Intern", "Semgrep", "Build static analysis rules and vulnerability detection engines."),
+            ("ML Research Intern", "Cohere", "Train and evaluate multilingual foundation models."),
+            ("Systems Engineering Intern", "Together AI", "Optimize CUDA kernels and distributed GPU inference."),
+            ("Software Engineering Intern", "Mozilla Foundation", "Work on web privacy and browser security."),
+            ("Software Engineering Intern", "Wikimedia Foundation", "Build MediaWiki backend services."),
+            ("Kernel Security Intern", "Linux Foundation", "Develop eBPF security tooling."),
+            ("GenAI Intern", "Motorola Solutions", "Build generative AI applications using Python and LLMs."),
+            ("ML Intern", "Acme Tech", "There is no registration fee for this internship. Stipend ₹30,000/mo."),
+            ("Cybersecurity Intern", "Acme Tech", "Training fee: ₹0 (waived). Build SIEM detection pipelines."),
+            ("Security Compliance Engineer", "Acme Tech", "Automate cloud security compliance checks in Python and Terraform."),
+        ]
+        for title, company, desc in allowed_cases:
+            with self.subTest(title=title, company=company):
+                self.assertFalse(is_low_quality_listing(title, company, desc))
+                self.assertFalse(is_low_quality_post({"title": title, "company": company, "description": desc}))
+
+        self.assertFalse(is_low_quality_post(None))
+        self.assertFalse(is_low_quality_post("not-a-dict"))
+
+
+class RecencyAndFreshnessTests(unittest.TestCase):
+    def setUp(self):
+        self.now_dt = datetime(2026, 6, 15, 12, 0, 0, tzinfo=timezone.utc)
+        self.now_ts = self.now_dt.timestamp()
+
+    def test_posted_filter_options_contract(self):
+        self.assertEqual(POSTED_FILTER_OPTIONS, ("24h", "3d", "7d", "14d", "30d"))
+
+    def test_matches_posted_windows_tiers_and_clock_skew(self):
+        pub_12h = {"published_at": "2026-06-15T00:00:00Z"}
+        pub_24h_exact = {"published_at": "2026-06-14T12:00:00Z"}
+        pub_24h_plus_1s = {"published_at": "2026-06-14T11:59:59Z"}
+        pub_3d_exact = {"published_at": "2026-06-12T12:00:00Z"}
+        pub_5d = {"published_at": "2026-06-10T12:00:00Z"}
+        pub_10d = {"published_at": "2026-06-05T12:00:00Z"}
+        pub_20d = {"published_at": "2026-05-26T12:00:00Z"}
+        pub_40d = {"published_at": "2026-05-06T12:00:00Z"}
+        updated_2d = {"source_updated_at": "2026-06-13T12:00:00Z"}
+        first_seen_1d = {"first_seen": "2026-06-14T18:00:00Z"}
+        undated = {"title": "No Date"}
+        future_30m = {"published_at": "2026-06-15T12:30:00Z"}
+        future_1h_exact = {"published_at": "2026-06-15T13:00:00Z"}
+        future_2h = {"published_at": "2026-06-15T14:00:00Z"}
+        tz_offset_6h = {"published_at": "2026-06-15T01:00:00-05:00"}  # 2026-06-15T06:00:00Z
+        naive_utc_6h = {"published_at": "2026-06-15T06:00:00"}
+
+        # Empty / None filter always returns True.
+        for job in (pub_40d, undated, future_2h):
+            self.assertTrue(matches_posted(job, "", publication, self.now_ts))
+            self.assertTrue(matches_posted(job, None, publication, self.now_ts))
+
+        # Unknown filter option returns False.
+        self.assertFalse(matches_posted(pub_12h, "90d", publication, self.now_ts))
+        self.assertFalse(matches_posted(None, "24h", publication, self.now_ts))
+
+        # 24h window and exact boundary.
+        self.assertTrue(matches_posted(pub_12h, "24h", publication, self.now_ts))
+        self.assertTrue(matches_posted(pub_24h_exact, "24h", publication, self.now_ts))
+        self.assertFalse(matches_posted(pub_24h_plus_1s, "24h", publication, self.now_ts))
+        self.assertTrue(matches_posted(tz_offset_6h, "24h", publication, self.now_dt))
+        self.assertTrue(matches_posted(naive_utc_6h, "24h", publication, self.now_ts))
+
+        # 3d, 7d, 14d, 30d windows.
+        self.assertTrue(matches_posted(pub_3d_exact, "3d", publication, self.now_ts))
+        self.assertFalse(matches_posted(pub_5d, "3d", publication, self.now_ts))
+        self.assertTrue(matches_posted(pub_5d, "7d", publication, self.now_ts))
+        self.assertFalse(matches_posted(pub_10d, "7d", publication, self.now_ts))
+        self.assertTrue(matches_posted(pub_10d, "14d", publication, self.now_ts))
+        self.assertFalse(matches_posted(pub_20d, "14d", publication, self.now_ts))
+        self.assertTrue(matches_posted(pub_20d, "30d", publication, self.now_ts))
+        self.assertFalse(matches_posted(pub_40d, "30d", publication, self.now_ts))
+
+        # Any tier with a valid date is included by matches_posted; undated is excluded.
+        self.assertTrue(matches_posted(updated_2d, "3d", publication, self.now_ts))
+        self.assertTrue(matches_posted(first_seen_1d, "24h", publication, self.now_ts))
+        self.assertFalse(matches_posted(undated, "30d", publication, self.now_ts))
+
+        # Future clock skew up to 3600s is allowed; beyond 3600s is rejected.
+        self.assertTrue(matches_posted(future_30m, "24h", publication, self.now_ts))
+        self.assertTrue(matches_posted(future_1h_exact, "24h", publication, self.now_ts))
+        self.assertFalse(matches_posted(future_2h, "30d", publication, self.now_ts))
+
+    def test_is_fresh_listing_requires_real_published_tier_within_max_days(self):
+        pub_1d = {"published_at": "2026-06-14T12:00:00Z"}
+        pub_3d_exact = {"published_at": "2026-06-12T12:00:00Z"}
+        pub_3d_plus_1s = {"published_at": "2026-06-12T11:59:59Z"}
+        pub_future_30m = {"published_at": "2026-06-15T12:30:00Z"}
+        pub_future_2h = {"published_at": "2026-06-15T14:00:00Z"}
+        updated_1h = {"source_updated_at": "2026-06-15T11:00:00Z"}
+        first_seen_1h = {"first_seen": "2026-06-15T11:00:00Z"}
+        undated = {"title": "Undated"}
+
+        self.assertTrue(is_fresh_listing(pub_1d, publication, self.now_ts))
+        self.assertTrue(is_fresh_listing(pub_3d_exact, publication, self.now_ts))
+        self.assertFalse(is_fresh_listing(pub_3d_plus_1s, publication, self.now_ts))
+        self.assertTrue(is_fresh_listing(pub_3d_plus_1s, publication, self.now_ts, max_days=7))
+        self.assertFalse(is_fresh_listing(pub_1d, publication, self.now_ts, max_days=0.5))
+        self.assertTrue(is_fresh_listing(pub_future_30m, publication, self.now_dt))
+        self.assertFalse(is_fresh_listing(pub_future_2h, publication, self.now_ts))
+
+        # Tier 1 (source_updated_at), Tier 2 (first_seen), and undated must NOT be fresh.
+        self.assertFalse(is_fresh_listing(updated_1h, publication, self.now_ts))
+        self.assertFalse(is_fresh_listing(first_seen_1h, publication, self.now_ts))
+        self.assertFalse(is_fresh_listing(undated, publication, self.now_ts))
+        self.assertFalse(is_fresh_listing(None, publication, self.now_ts))
 
 
 if __name__ == "__main__":

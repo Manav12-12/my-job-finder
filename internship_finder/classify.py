@@ -22,6 +22,23 @@ PAY_FILTER_OPTIONS = (
     "unspecified",
 )
 
+POSTED_FILTER_OPTIONS = (
+    "24h",
+    "3d",
+    "7d",
+    "14d",
+    "30d",
+)
+
+_POSTED_WINDOW_SECONDS = {
+    "24h": 24 * 3600,
+    "3d": 3 * 86400,
+    "7d": 7 * 86400,
+    "14d": 14 * 86400,
+    "30d": 30 * 86400,
+}
+_MAX_FUTURE_SKEW_SECONDS = 3600
+
 SPECIALIZED_CATEGORIES = (
     "machine-learning",
     "cybersecurity",
@@ -196,6 +213,274 @@ def is_non_listing_post(job) -> bool:
     if not isinstance(job, dict):
         return False
     return is_non_listing_text(job.get("title", ""), job.get("description", ""))
+
+
+_LOW_QUALITY_COMPANY_RE = re.compile(
+    r"\b(?:"
+    r"data\s*annotation(?:\.tech|\s+tech)?|"
+    r"remotasks|mindrift|alignerr|"
+    r"outlier(?:\.?ai|\s+ai)?|"
+    r"micro1|mercor|cloud\s+counselage|"
+    r"inamigos(?:\s+foundation)?|"
+    r"queens\s+of\s+change(?:\s+foundation)?|"
+    r"women\s+first\s+india(?:\s+foundation)?|"
+    r"basti\s+ki\s+pathshala(?:\s+foundation)?|"
+    r"naye\s*pankh(?:\s+foundation)?|"
+    r"pledge\s+india(?:\s+foundation)?|"
+    r"hope\s+behind\s+tails(?:\s+foundation)?|"
+    r"she\s+can(?:\s+foundation)?|"
+    r"taa?re\s+zameen(?:\s+foundation)?|"
+    r"ladli(?:\s+foundation)?|"
+    r"unessa(?:\s+foundation)?|"
+    r"of\s*people(?:\s+foundation)?"
+    r")\b",
+    re.IGNORECASE,
+)
+_TURING_COMPANY_RE = re.compile(r"\bturing\b", re.IGNORECASE)
+_ALAN_TURING_RE = re.compile(r"\balan\s+turing\b", re.IGNORECASE)
+_G2I_COMPANY_RE = re.compile(r"\bg2i\b", re.IGNORECASE)
+_G2I_AI_TRAINING_RE = re.compile(
+    r"\b(?:"
+    r"(?:ai|llm|gen[\s-]*ai)\s+train\w*|"
+    r"train(?:ing)?\s+(?:ai|llms?|models?)|"
+    r"for\s+ai\s+training|"
+    r"rlhf|"
+    r"data\s+(?:annotat\w+|labell?\w+|rat\w+)|"
+    r"ai\s+(?:trainers?|raters?|annotators?|code\s+review|coding\s+tasks?|evaluation)|"
+    r"prompt\s+writ\w*|"
+    r"model\s+evaluation"
+    r")\b",
+    re.IGNORECASE,
+)
+_ASKABLE_COMPANY_RE = re.compile(r"\baskable\b", re.IGNORECASE)
+_ASKABLE_AI_TASKS_RE = re.compile(
+    r"\b(?:"
+    r"(?:ai\s+)?coding\s+tasks?|"
+    r"ai\s+tasks?|"
+    r"ai\s+train\w*|"
+    r"(?:paid|pay)[\s-]+per[\s-]+task|"
+    r"paid\s+research\s+stud(?:y|ies)|"
+    r"data\s+annotat\w*|"
+    r"(?:model|ai|llm)\s+(?:evaluation|testing|tasks?)"
+    r")\b",
+    re.IGNORECASE,
+)
+_NGO_COMPANY_RE = re.compile(
+    r"\b(?:foundation|ngo|trust|samiti|seva|charity|welfare\s+society|pathshala)\b",
+    re.IGNORECASE,
+)
+_LEGIT_FOUNDATION_RE = re.compile(
+    r"\b(?:"
+    r"linux\s+foundation|"
+    r"cloud\s+native\s+computing\s+foundation|"
+    r"mozilla\s+foundation|"
+    r"wikimedia\s+foundation|"
+    r"apache\s+software\s+foundation|"
+    r"python\s+software\s+foundation|"
+    r"open\s+source\s+security\s+foundation|"
+    r"openssf|"
+    r"electronic\s+frontier\s+foundation|"
+    r"signal(?:\s+technology)?\s+foundation|"
+    r"allen\s+institute|"
+    r"free\s+software\s+foundation|"
+    r"rust\s+foundation|"
+    r"eclipse\s+foundation|"
+    r"owasp\s+foundation|"
+    r"openjs\s+foundation|"
+    r"django\s+software\s+foundation|"
+    r"blender\s+foundation|"
+    r"ethereum\s+foundation|"
+    r"web3\s+foundation|"
+    r"numfocus|"
+    r"software\s+freedom\s+conservancy|"
+    r"national\s+science\s+foundation|"
+    r"simons\s+foundation|"
+    r"chan\s+zuckerberg"
+    r")\b",
+    re.IGNORECASE,
+)
+_TECH_SKILL_RE = re.compile(
+    r"\b(?:"
+    r"python|java|javascript|typescript|c\+\+|c#|golang|rust|ruby|php|sql|nosql|"
+    r"react|angular|vue|node\.?js|django|flask|fastapi|next\.?js|"
+    r"pytorch|tensorflow|scikit[\s-]?learn|keras|hugging\s*face|transformers?|"
+    r"llms?|nlp|computer\s+vision|deep\s+learning|machine\s+learning|neural\s+networks?|"
+    r"kubernetes|docker|aws|gcp|azure|terraform|linux|git|github|ci/cd|rest\s+api|graphql|"
+    r"postgresql|mongodb|redis|cuda|distributed\s+systems|microservices|"
+    r"cyber[\s-]?security|penetration\s+test\w*|pentest\w*|siem|soc|owasp|appsec|"
+    r"devsecops|cryptography|vulnerability|malware|reverse\s+engineering|"
+    r"embedded|firmware|verilog|fpga|algorithms?|data\s+structures|"
+    r"backend|frontend|full[\s-]?stack|software\s+(?:engineering|development)|"
+    r"web\s+development|mobile\s+development|android|ios|swift|kotlin|flutter"
+    r")\b",
+    re.IGNORECASE,
+)
+_NGO_SOFT_ONLY_RE = re.compile(
+    r"\b(?:"
+    r"english|communication|fund[\s-]?rais(?:ing|er|ers)|outreach|"
+    r"donat(?:ion|ions|or|ors)|social\s+work|social\s+media|awareness|"
+    r"community\s+(?:mobiliz\w+|engagement|service)|campaign|volunteer(?:ing)?|"
+    r"canva|ms\s+office|excel|powerpoint|crowdfunding|charity|ngo|"
+    r"philanthrop\w+|public\s+relations|content\s+writ\w+|copywrit\w+|storytelling"
+    r")\b",
+    re.IGNORECASE,
+)
+_ZERO_STIPEND_RE = re.compile(
+    r"(?:\b(?:stipend|pay|salary)\s*[:\-]?\s*(?:us\$|\$|₹|rs\.?|inr|€|£)?\s*0(?:\.0+)?(?:\s*/\s*(?:mo|month|yr|year|hr|hour|wk|week))?\b|"
+    r"(?:us\$|\$|₹|€|£)\s*0(?:\.0+)?\s*/\s*(?:mo|month|yr|year|hr|hour|wk|week)\b)",
+    re.IGNORECASE,
+)
+_LOW_QUALITY_TITLE_RE = re.compile(
+    r"(?:"
+    r"\b(?:ai|llm|gen[\s-]*ai|generative\s+ai)(?:\s+[\w&/+-]+){0,3}\s+trainers?\b|"
+    r"\btrainers?\s*[-:\u2013\u2014]\s*(?:ai|ml|llm|gen[\s-]*ai|cyber[\s-]*security|data\s+science)\b|"
+    r"\bfor\s+ai\s+training\b|"
+    r"\bai\s+(?:data|training)\s+(?:specialists?|contributors?)\b|"
+    r"\b(?:ai\s+data|data|ai|llm|search\s+quality|response|model|ads?)\s+raters?\b|"
+    r"\b(?:(?:ai\s+|ml\s+)?data|ai|ml|image|text|video|audio|lidar)\s+(?:annotators?|labell?ers?)\b|"
+    r"\bdata\s+(?:annotation|labell?ing)\s+(?:intern(?:ship)?|specialist|associate|analyst|executive|contributor|operator)s?\b|"
+    r"\b(?:(?:ai|llm|gen[\s-]*ai|generative\s+ai)\s+)?prompt\s+writers?\b|"
+    r"\b(?:ai|llm|gen[\s-]*ai|generative\s+ai)\s+content\s+(?:writers?|creators?|specialists?|intern(?:ship)?s?)\b|"
+    r"\bcontent\s+writ(?:er|ing)\s*(?:&|and|\+|/|-|\|)\s*(?:ai|gen[\s-]*ai|generative\s+ai)\b|"
+    r"\b(?:generative\s+)?(?:ai|gen[\s-]*ai)\s+video(?:\s+(?:generation|generator|artist|maker|creator|editor|editing|producer|production|intern(?:ship)?|specialist))?s?\b|"
+    r"\bvideo\s+(?:generation|artist|maker|creator|editor|editing)\s*(?:&|and|\+|/|-|\||with)\s*(?:ai|gen[\s-]*ai|generative\s+ai)\b|"
+    r"\bcreative\s+content\s*(?:&|and|\+|/|with)\s*(?:ai|gen[\s-]*ai|generative\s+ai)\b|"
+    r"\b(?:ai|gen[\s-]*ai|generative\s+ai)\s*(?:&|and|\+|/)\s*creative\s+content\b|"
+    r"\bgrowth\s+hack(?:er|ers|ing)\b|"
+    r"\b(?:course|curriculum)\s+(?:developer|developers|designer|designers|creator|creators|writer|writers|author|authors|development|intern(?:ship)?s?)\b|"
+    r"\bhackathons?\b|"
+    r"\binnovation\s+challenges?\b|"
+    r"\besg\s+reporting\b|"
+    r"\bgreen[\s-]?washing\b|"
+    r"\bcompliance\s+documentation(?:\s+only)?\b|"
+    r"\bproduct\s+manag(?:ement|er)\s+intern(?:ship)?s?\b|"
+    r"\b(?:associate\s+)?product\s+manager\s*\(\s*intern(?:ship)?\s*\)|"
+    r"\b(?:(?:ai|technical|junior)\s+)?pm\s+intern(?:ship)?s?\b|"
+    r"\bintern(?:ship)?\s*[-:,/|]\s*product\s+manag(?:ement|er)\b|"
+    r"\b(?:campus|student)\s+ambassadors?\b|"
+    r"\bai\s+coding\s+tasks?\b|"
+    r"\bcoding\s+tasks?\s+for\s+ai\b|"
+    r"\b(?:paid|pay)[\s-]+per[\s-]+task\b|"
+    r"\bpaid\s+research\s+stud(?:y|ies)\b|"
+    r"\bi\s+made\s+a\s+list\s+of\b|"
+    r"\bjobs?\s+hiring\s+this\s+week\b|"
+    r"\b\d{2,4}\s+remote\s+(?:jobs?|roles?)\b|"
+    r"\bbits\s+pilani\b|"
+    r"\biit\s+(?:delhi|bombay|madras|kanpur|kharagpur|roorkee|guwahati|\(?bhu)\b|"
+    r"\bnit\s+(?:surathkal|trichy|warangal)\b|"
+    r"\bcampus[\s-]+only\b|"
+    r"\bhigh[\s-]+school(?:\s+[\w&/+-]+){0,3}\s+(?:intern(?:ship|s)?|apprentice(?:ship|s)?)\b|"
+    r"\bintern(?:ship)?\s*(?:for|\(|-|[:/])\s*high[\s-]+school(?:ers?|\s+students?)?\b"
+    r")",
+    re.IGNORECASE,
+)
+_LOW_QUALITY_DESCRIPTION_RE = re.compile(
+    r"\b(?:"
+    r"freelance\s+(?:ai|llm|gen[\s-]*ai)\s+trainers?|"
+    r"(?:ai|llm|gen[\s-]*ai)\s+data\s+raters?|"
+    r"(?:campus|student)\s+ambassador\s+(?:program|internship|role|position)|"
+    r"as\s+a\s+(?:campus|student)\s+ambassador|"
+    r"(?:paid|pay)[\s-]+per[\s-]+task|"
+    r"data\s*annotation(?:\.tech|\s+tech)|"
+    r"paid\s+research\s+stud(?:y|ies)|"
+    r"compliance\s+documentation\s+only|"
+    r"only\s+(?:involves?\s+|focused\s+on\s+)?compliance\s+documentation|"
+    r"green[\s-]?washing|"
+    r"(?:get\s+paid\s+to|earn\s+(?:money|per\s+task|hourly)\s+(?:by\s+)?(?:completing|solving|doing)|freelance)\s+ai\s+coding\s+tasks?|"
+    r"(?:exclusively\s+for|only\s+open\s+to|restricted\s+to)\s+high[\s-]+school\s+students?"
+    r")\b",
+    re.IGNORECASE,
+)
+_ESG_DESC_RE = re.compile(r"\besg\s+reporting\b", re.IGNORECASE)
+_CORE_TECH_TITLE_RE = re.compile(
+    r"\b(?:engineer(?:ing)?|developer|scientist|researcher|architect|security|cyber|sre|devops|swe|sde)\b",
+    re.IGNORECASE,
+)
+_LOW_QUALITY_FEE_RE = re.compile(
+    r"\b(?:"
+    r"(?:registration|training|enrollment|enrolment|certification|internship|application|program|course)\s+fees?|"
+    r"pay[\s-]+to[\s-]+intern|"
+    r"fee[\s-]+based\s+(?:training|internship)|"
+    r"paid\s+training\s+programs?"
+    r")\b",
+    re.IGNORECASE,
+)
+_LOW_QUALITY_FEE_NEGATION_RE = re.compile(
+    r"\b(?:no|zero|without|free\s+of|waived?|not\s+(?:a|an)|never\s+(?:charge|ask|require)s?(?:\s+any)?)\b",
+    re.IGNORECASE,
+)
+_LOW_QUALITY_FEE_AFTER_NEGATION_RE = re.compile(
+    r"^\s*(?::|-)?\s*(?:is\s+|are\s+)?(?:waived|none|nil|zero|n/?a|(?:us\$|\$|₹|rs\.?|inr|€|£)?\s*0(?:\.0+)?\b)",
+    re.IGNORECASE,
+)
+
+
+def is_low_quality_listing(title, company="", description="", *, pay_status="") -> bool:
+    """Return whether a listing is low-quality spam, AI-training gig work, NGO filler, or fee-based."""
+    clean_title = _ZERO_WIDTH_RE.sub("", _text(title))
+    clean_company = _ZERO_WIDTH_RE.sub("", _text(company))
+    clean_desc = _ZERO_WIDTH_RE.sub("", _text(description))
+    clean_pay_status = _text(pay_status).lower()
+
+    if clean_company:
+        if _LOW_QUALITY_COMPANY_RE.search(clean_company):
+            return True
+        if _TURING_COMPANY_RE.search(clean_company) and not _ALAN_TURING_RE.search(clean_company):
+            return True
+        combined_role = f"{clean_title}\n{clean_desc}"
+        if _G2I_COMPANY_RE.search(clean_company) and _G2I_AI_TRAINING_RE.search(combined_role):
+            return True
+        if _ASKABLE_COMPANY_RE.search(clean_company) and _ASKABLE_AI_TASKS_RE.search(combined_role):
+            return True
+        if _NGO_COMPANY_RE.search(clean_company) and not _LEGIT_FOUNDATION_RE.search(clean_company):
+            if (
+                clean_pay_status == "unpaid"
+                or _has_unpaid_signal(combined_role)
+                or _ZERO_STIPEND_RE.search(combined_role)
+            ):
+                return True
+            if clean_desc and not _TECH_SKILL_RE.search(clean_desc) and _NGO_SOFT_ONLY_RE.search(clean_desc):
+                return True
+
+    if clean_title and _LOW_QUALITY_TITLE_RE.search(clean_title):
+        return True
+    if clean_desc and _LOW_QUALITY_DESCRIPTION_RE.search(clean_desc):
+        return True
+    if clean_desc and _ESG_DESC_RE.search(clean_desc) and not _CORE_TECH_TITLE_RE.search(clean_title):
+        return True
+
+    combined = f"{clean_title}\n{clean_desc}"
+    for match in _LOW_QUALITY_FEE_RE.finditer(combined):
+        before = combined[max(0, match.start() - 60):match.start()]
+        for sep in ("\n", ".", ";", ","):
+            idx = before.rfind(sep)
+            if idx != -1:
+                before = before[idx + 1:]
+        after = combined[match.end():min(len(combined), match.end() + 30)]
+        for sep in ("\n", ".", ";", ","):
+            idx = after.find(sep)
+            if idx != -1:
+                after = after[:idx]
+        if _LOW_QUALITY_FEE_NEGATION_RE.search(before) or _LOW_QUALITY_FEE_AFTER_NEGATION_RE.search(after):
+            continue
+        return True
+
+    return False
+
+
+def is_low_quality_post(job) -> bool:
+    """Return whether a catalog listing dict is low-quality spam, AI-training gig work, or NGO filler."""
+    if not isinstance(job, dict):
+        return False
+    title = _text(job.get("title"))
+    company = _text(job.get("company"))
+    description = _text(job.get("description"))
+    raw_pay_status = _text(job.get("pay_status")).lower()
+    if raw_pay_status in ("paid", "unpaid", "unspecified"):
+        pay_status = raw_pay_status
+    else:
+        pay_status = pay_info(job)["status"]
+    return is_low_quality_listing(title, company, description, pay_status=pay_status)
 
 _EXPLICIT_EXPERIENCE = {"entry-level", "mid-level", "senior", "phd"}
 _INTERNSHIP_TYPES = {"internship", "apprenticeship"}
@@ -405,16 +690,35 @@ _SUFFIX_PAY_RE = re.compile(
 _NON_PAY_CONTEXT = re.compile(
     r"\b(?:raised|funding|series\s+[a-f]|valuation|valued\s+at|revenue|arr|gmv|aum|"
     r"market\s+cap|invested|investment|seed\s+round|budget|prize|prizes|gift\s+card|"
-    r"customers|users|downloads)\b",
+    r"customers|users|downloads|"
+    r"hsa|fsa|401\s*\(?k\)?|health\s+savings(?:\s+account)?|"
+    r"employer\s+contribut(?:e|es|ed|ing|ion|ions)|"
+    r"(?:will\s+)?contribut(?:e|es|ed|ing)\s+(?:in\b|up\s+to\b|toward|towards|annually|quarterly|monthly|[\$€£₹]|\d)|"
+    r"contribut(?:ion|ions)|"
+    r"installments?|per\s+family|per\s+(?:employee|ee)|"
+    r"commuter|cell\s+phone|internet|wellness|equipment|home[\s-]+office|tuition|education(?:al)?|child[\s-]?care)\b",
     re.IGNORECASE,
+)
+_PERK_WORD_STEM = (
+    r"learning|education(?:al)?|tuition|wellness|equipment|home[\s-]+office|wfh|commuter|"
+    r"travel|meal|food|relocation|moving|(?:cell\s+)?phone|internet|child[\s-]?care|"
+    r"health\s+savings|hsa|fsa|401\s*\(?k\)?|sign[\s-]+on|signing|referral"
 )
 _PERK_CONTEXT = re.compile(
-    r"\b(?:learning|education|wellness|equipment|home[\s-]office|wfh|commuter|"
-    r"travel|meal|food|relocation|moving|phone|internet|sign[\s-]on|signing|referral)\s+"
-    r"(?:stipend|bonus|allowance|reimbursement|credit|budget)\b|"
-    r"\b(?:relocation|sign[\s-]on|signing|referral)\s+bonus\b",
+    rf"\b(?:{_PERK_WORD_STEM})\s+"
+    r"(?:stipend|bonus|allowance|reimbursement|reimbursements|credit|budget|contribution|contributions|match|benefit|benefits|assistance|subsidy|fund)\b|"
+    r"\b(?:relocation|sign[\s-]+on|signing|referral)\s+bonus\b|"
+    r"\b(?:hsa|fsa|401\s*\(?k\)?|health\s+savings(?:\s+account)?|"
+    r"employer\s+contribut(?:e|es|ed|ing|ion|ions)|"
+    r"commuter|cell\s+phone|home[\s-]+office|tuition|child[\s-]?care|"
+    r"wellness|equipment|internet|education(?:al)?)\b",
     re.IGNORECASE,
 )
+_SALARY_OVERRIDE_CONTEXT = re.compile(
+    r"\b(?:base\s+salary|annual\s+salary|salary|base\s+pay|hourly\s+(?:rate|pay|wage)|wage|ctc|ote|remuneration)\b",
+    re.IGNORECASE,
+)
+_WITH_OR_PLUS_RE = re.compile(r"\b(?:with|plus)\b", re.IGNORECASE)
 _PAY_CONTEXT = re.compile(
     r"\b(?:salary|pay|stipend|compensation|wage|rate|ctc|package|ote|remuneration|base)\b",
     re.IGNORECASE,
@@ -433,8 +737,16 @@ _UNPAID_LEAVE_AFTER = re.compile(
     re.IGNORECASE,
 )
 _VOLUNTEER_RE = re.compile(r"\bvolunteer\b", re.IGNORECASE)
+_VOLUNTEER_BENEFIT_BEFORE = re.compile(
+    r"\b(?:paid|(?:paid\s+)?time\s+off\s+to|pto\s+to|days?\s+to|hours?\s+to|opportunit(?:y|ies)\s+to)\s+$",
+    re.IGNORECASE,
+)
 _VOLUNTEER_BENEFIT_AFTER = re.compile(
-    r"^\s*(?:time|days?|hours?|leave|pto|vto|matching|grants?|program)\b",
+    r"^\s*(?:"
+    r"time|days?|hours?|leave|pto|vto|matching|grants?|program|"
+    r"for\s+(?:community|charity|charities|non[\s-]?profits?|environmental)|"
+    r"efforts?|activities|opportunities|events?|work\s+with"
+    r")\b",
     re.IGNORECASE,
 )
 _NEGATED_PREFIX = re.compile(r"\b(?:not(?:\s+an?)?|never|no)\s+$", re.IGNORECASE)
@@ -726,12 +1038,12 @@ def _has_unpaid_signal(text):
             continue
         return True
     for match in _VOLUNTEER_RE.finditer(text):
-        before, after = _clause_around(text, match.start(), match.end(), back=25, forward=30)
+        before, after = _clause_around(text, match.start(), match.end(), back=40, forward=45)
         if _NEGATED_PREFIX.search(before):
             continue
-        if _VOLUNTEER_BENEFIT_AFTER.search(after):
+        if _VOLUNTEER_BENEFIT_BEFORE.search(before):
             continue
-        if re.search(r"\bpaid\s+$", before, re.IGNORECASE):
+        if _VOLUNTEER_BENEFIT_AFTER.search(after):
             continue
         return True
     return False
@@ -774,15 +1086,33 @@ def _extract_numeric_pay(text, *, from_dedicated_field=False):
             cur = _normalize_currency(match.group("cur"))
             if cur is None:
                 continue
-            before, after = _clause_around(text, match.start(), match.end(), back=50, forward=50)
+            before, after = _clause_around(text, match.start(), match.end(), back=80, forward=70)
             clause = f"{before} {match.group(0)} {after}"
             if not from_dedicated_field:
-                if _PERK_CONTEXT.search(clause) and not re.search(
-                    r"\b(?:base\s+salary|salary|hourly|per\s+year|/yr|annual)\b", clause, re.IGNORECASE
-                ):
-                    continue
-                if _NON_PAY_CONTEXT.search(clause) and not _PAY_CONTEXT.search(clause) and not match.group("period"):
-                    continue
+                if _PERK_CONTEXT.search(clause) or _NON_PAY_CONTEXT.search(clause):
+                    sub_before = _WITH_OR_PLUS_RE.split(before.rsplit(",", 1)[-1])[-1]
+                    sub_after = _WITH_OR_PLUS_RE.split(after.split(",", 1)[0], maxsplit=1)[0]
+                    salary_before = _SALARY_OVERRIDE_CONTEXT.search(sub_before)
+                    salary_after = _SALARY_OVERRIDE_CONTEXT.search(sub_after)
+                    if salary_before:
+                        between = sub_before[salary_before.end():]
+                        local_conflict = bool(
+                            _PERK_CONTEXT.search(between)
+                            or _NON_PAY_CONTEXT.search(between)
+                            or _PERK_CONTEXT.search(sub_after)
+                            or _NON_PAY_CONTEXT.search(sub_after)
+                        )
+                    elif salary_after:
+                        local_conflict = bool(
+                            _PERK_CONTEXT.search(sub_before)
+                            or _NON_PAY_CONTEXT.search(sub_before)
+                            or _PERK_CONTEXT.search(sub_after[:salary_after.start()])
+                            or _NON_PAY_CONTEXT.search(sub_after[:salary_after.start()])
+                        )
+                    else:
+                        local_conflict = True
+                    if local_conflict:
+                        continue
 
             low = _parse_number(match.group("low"))
             k1 = bool(match.group("k1"))
@@ -835,6 +1165,8 @@ def _extract_numeric_pay(text, *, from_dedicated_field=False):
                         continue
 
             mid = (low + high) / 2.0 if high is not None else low
+            if not from_dedicated_field and period == "annual" and cur in ("USD", "EUR", "GBP") and mid < 3000:
+                continue
             usd_annual = int(round(mid * _PERIOD_MULTIPLIER[period] * _CURRENCY_TO_USD[cur]))
             if usd_annual <= 0 or usd_annual > 5_000_000:
                 continue
@@ -950,6 +1282,43 @@ def _publication_info(job, publication_fn):
     stamp = utc.isoformat(timespec="microseconds")
     micros = _timestamp_micros(utc)
     return tier_asc, stamp, micros
+
+
+def _now_timestamp(now):
+    if now is None:
+        return datetime.now(timezone.utc).timestamp()
+    if isinstance(now, datetime):
+        return _normalize_utc(now).timestamp()
+    return float(now)
+
+
+def matches_posted(job, selected, publication_fn, now) -> bool:
+    """Return whether a listing's date (any tier) falls within the selected recency window."""
+    if not selected:
+        return True
+    window = _POSTED_WINDOW_SECONDS.get(selected)
+    if window is None or not isinstance(job, dict):
+        return False
+    date, _ = publication_fn(job)
+    if date is None:
+        return False
+    utc_ts = _normalize_utc(date).timestamp()
+    age = _now_timestamp(now) - utc_ts
+    return -_MAX_FUTURE_SKEW_SECONDS <= age <= window
+
+
+def is_fresh_listing(job, publication_fn, now, max_days=3) -> bool:
+    """Return whether a listing has a real Published date (tier 0) within max_days of now."""
+    if not isinstance(job, dict) or max_days < 0:
+        return False
+    date, label = publication_fn(job)
+    if date is None:
+        return False
+    if _publication_tier_asc(job, label) != 0:
+        return False
+    utc_ts = _normalize_utc(date).timestamp()
+    age = _now_timestamp(now) - utc_ts
+    return -_MAX_FUTURE_SKEW_SECONDS <= age <= max_days * 86400
 
 
 def _source_key(job):
