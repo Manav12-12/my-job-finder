@@ -298,7 +298,8 @@ class StaticExportTests(unittest.TestCase):
         self.assertIn('cron: "17 */10 * * *"', text)
         self.assertIn("workflow_dispatch:", text)
         self.assertIn("export-static --refresh", text)
-        self.assertIn("actions/deploy-pages@v4", text)
+        self.assertIn("actions/deploy-pages@v5", text)
+        self.assertIn("needs: build", text)
 
     @unittest.skipUnless(shutil.which("node"), "node runtime not installed")
     def test_static_app_js_core_logic_with_node(self):
