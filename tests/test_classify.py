@@ -1467,6 +1467,24 @@ class RecencyAndFreshnessTests(unittest.TestCase):
         self.assertFalse(is_fresh_listing(undated, publication, self.now_ts))
         self.assertFalse(is_fresh_listing(None, publication, self.now_ts))
 
+    def test_filters_upwork_subsidiaries_ai_training_tasks_and_contract_instructors(self):
+        from internship_finder.classify import is_low_quality_listing
+
+        rejected = [
+            ("Senior Salesforce AI Integration Engineer", "Lifted (an Upwork Company)"),
+            ("AI Training Python Coding Specialist", "Rise Data Labs"),
+            ("AI Red-Teaming Research Task Author, Web Research (USD 60/task)", "RustLabs"),
+            ("Cybersecurity Analyst, AI Training (Junior and Senior)", "RustLabs"),
+            ("AI Agent Evaluator", "Anyone AI"),
+            ("Software Developer - AI Coding Assistant Evaluation", "Example"),
+            ("Claude AI Engineer Technical Mentor - Independent Contractor", "Udacity"),
+            ("Cybersecurity Contract IT Instructor", "Pluralsight"),
+            ("Tech AI Data Delivery Manager", "TransPerfect"),
+        ]
+        for title, company in rejected:
+            with self.subTest(title=title, company=company):
+                self.assertTrue(is_low_quality_listing(title, company))
+
 
 if __name__ == "__main__":
     unittest.main()

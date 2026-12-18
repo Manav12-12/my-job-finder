@@ -123,10 +123,16 @@ class RegistryTest(unittest.TestCase):
         self.assertTrue(expected_feeds.issubset(name_set))
 
     def test_internshala_and_unstop_upgrades(self):
-        internshala = next(
+        internshala_entries = [
             entry for entry in self.enabled_sources if entry.get("type") == "internshala"
-        )
-        self.assertGreaterEqual(internshala.get("max_pages", 1), 2)
+        ]
+        self.assertGreaterEqual(len(internshala_entries), 2)
+        all_categories = {
+            slug for entry in internshala_entries for slug in entry.get("categories", [])
+        }
+        self.assertGreaterEqual(len(all_categories), 15)
+        self.assertIn("work-from-home-machine-learning-internships", all_categories)
+        self.assertIn("work-from-home-cyber-security-internships", all_categories)
 
         unstop = next(
             entry for entry in self.enabled_sources if entry.get("type") == "unstop"

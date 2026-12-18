@@ -7,16 +7,24 @@ from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
 from html import unescape
 from html.parser import HTMLParser
-from threading import Lock
+import random
+from threading import BoundedSemaphore, Lock
 from time import sleep, time
 from urllib.parse import quote, urlencode, urljoin, urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 
-from .classify import compact_location, is_low_quality_listing, is_non_listing_text, pay_info
+from .classify import (
+    _NGO_COMPANY_RE as _NGO_COMPANY_CHECK,
+    compact_location,
+    is_low_quality_listing,
+    is_non_listing_text,
+    pay_info,
+)
 
 
 ENDPOINTS = {
@@ -494,6 +502,23 @@ def _decompress_bounded(data, encoding, max_bytes):
     return out
 
 
+_HOST_SEMAPHORES_LOCK = Lock()
+_HOST_SEMAPHORES: dict[str, BoundedSemaphore] = {}
+_PER_HOST_CONCURRENCY = 8
+
+
+def _host_semaphore(url):
+    host = (urlsplit(url).hostname or "").lower()
+    if not host or host in {"127.0.0.1", "localhost", "::1"}:
+        return None
+    with _HOST_SEMAPHORES_LOCK:
+        sem = _HOST_SEMAPHORES.get(host)
+        if sem is None:
+            sem = BoundedSemaphore(_PER_HOST_CONCURRENCY)
+            _HOST_SEMAPHORES[host] = sem
+        return sem
+
+
 def _read(url, timeout, max_bytes, *, user_agent=None):
     if not _http_url(url):
         raise ValueError(f"Invalid HTTP(S) feed URL: {url!r}")
@@ -502,12 +527,27 @@ def _read(url, timeout, max_bytes, *, user_agent=None):
         "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/html, */*",
         "Accept-Encoding": "gzip, deflate",
     })
-    with urlopen(request, timeout=timeout) as response:
-        encoding = ""
-        headers = getattr(response, "headers", None)
-        if headers is not None and hasattr(headers, "get"):
-            encoding = (headers.get("Content-Encoding") or "").strip().lower()
-        body = response.read(max_bytes + 1)
+    sem = _host_semaphore(url)
+    for attempt in range(3):
+        if sem is not None:
+            sem.acquire()
+        try:
+            with urlopen(request, timeout=timeout) as response:
+                encoding = ""
+                headers = getattr(response, "headers", None)
+                if headers is not None and hasattr(headers, "get"):
+                    encoding = (headers.get("Content-Encoding") or "").strip().lower()
+                body = response.read(max_bytes + 1)
+            break
+        except HTTPError:
+            raise
+        except (TimeoutError, URLError, HTTPException):
+            if attempt == 2:
+                raise
+            sleep((0.6 * (attempt + 1)) + random.uniform(0.2, 1.0))
+        finally:
+            if sem is not None:
+                sem.release()
     if len(body) > max_bytes:
         raise ValueError(f"Feed response exceeds {max_bytes} bytes")
     if encoding in {"gzip", "deflate"}:
@@ -714,7 +754,8 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
             url = url.replace("api.lever.co", "api.eu.lever.co", 1)
 
     if provider == "lever":
-        for page in range(max_pages):
+        lever_pages = _bounded_int(source, "max_pages", min(6, max_pages), max_pages)
+        for page in range(lever_pages):
             query = urlencode({"mode": "json", "skip": page * page_size, "limit": page_size})
             rows = json.loads(_read(f"{url}?{query}", timeout, max_bytes))
             if not isinstance(rows, list):
@@ -725,7 +766,8 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         return
 
     if provider == "smartrecruiters":
-        for page in range(max_pages):
+        sr_pages = _bounded_int(source, "max_pages", min(5, max_pages), max_pages)
+        for page in range(sr_pages):
             query = urlencode({"limit": page_size, "offset": page * page_size})
             payload = json.loads(_read(f"{url}?{query}", timeout, max_bytes))
             rows = _object(payload).get("content")
@@ -1917,22 +1959,47 @@ def _normalize(row, source, provider):
         return None
     if apply_url_field and _is_blocked_platform(apply_url_field):
         return None
-    description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
-    pay_status = pay_info({
-        "title": title,
-        "description": description,
-        "pay": _text(fields.get("pay")),
-        "salary": _text(fields.get("salary")),
-        "stipend": _text(fields.get("stipend")),
-        "compensation": _text(fields.get("compensation")),
-        "project_budget": _text(fields.get("project_budget")),
-    })["status"]
-    if _is_low_quality(title, company, description, pay_status=pay_status) or is_non_listing_text(title, description):
+    # Fast title/employment/company pre-filters BEFORE expensive HTML parsing (_plain).
+    if NON_TECH_TITLE.search(title):
         return None
+    needs_desc_for_category = (
+        provider in SOCIAL_AND_FREELANCE_PROVIDERS
+        or provider == "internshala"
+        or bool(GENERIC_INTERN_TITLE.search(title))
+    )
+    employment_text = _text(fields.get("employment"))
+    if not needs_desc_for_category:
+        quick_cat = _classify_category(title, "", provider)
+        if not quick_cat:
+            return None
+        if provider in ATS_PROVIDERS and quick_cat == "software" and not source.get("include_software_fulltime"):
+            quick_emp = _detect_employment(title, employment_text, "", provider)
+            if quick_emp not in {"internship", "apprenticeship", "part-time", "contract"}:
+                return None
+    if _is_low_quality(title, company, ""):
+        return None
+    if is_non_listing_text(title, ""):
+        return None
+    description = fields["description"] if provider == "lever" else _plain(fields.get("description"))
+    if description:
+        pay_status = ""
+        if _NGO_COMPANY_CHECK.search(company):
+            pay_status = pay_info({
+                "title": title,
+                "description": description,
+                "pay": _text(fields.get("pay")),
+                "salary": _text(fields.get("salary")),
+                "stipend": _text(fields.get("stipend")),
+                "compensation": _text(fields.get("compensation")),
+                "project_budget": _text(fields.get("project_budget")),
+            })["status"]
+        if _is_low_quality(title, company, description, pay_status=pay_status):
+            return None
+        if provider not in ATS_PROVIDERS and is_non_listing_text(title, description):
+            return None
     category = _classify_category(title, description, provider)
     if not category:
         return None
-    employment_text = _text(fields.get("employment"))
     employment = _detect_employment(title, employment_text, description, provider)
     if provider in ATS_PROVIDERS and category == "software" and employment not in {
         "internship", "apprenticeship", "part-time", "contract"

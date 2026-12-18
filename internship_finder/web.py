@@ -231,10 +231,11 @@ class Product:
                 if type(concurrency) is not int or not 1 <= concurrency <= 32:
                     raise ValueError("source_concurrency must be an integer from 1 to 32")
                 failed = False
+                ordered = _interleave_sources(configured)
                 with self.store() as store, ThreadPoolExecutor(max_workers=concurrency) as workers:
                     pending = {
                         workers.submit(fetch_snapshot, config, entry): name
-                        for name, entry in configured.items()
+                        for name, entry in ordered
                     }
                     for result in as_completed(pending):
                         name = pending[result]
@@ -246,6 +247,27 @@ class Product:
 
                 schedule.execute("INSERT OR REPLACE INTO refresh VALUES (1, ?)", (time(),))
                 return "errors" if failed else "complete"
+
+
+def _interleave_sources(configured):
+    """Round-robin interleave sources by provider type so no single upstream host is saturated."""
+    buckets = {}
+    for name, entry in configured.items():
+        key = str(entry.get("type") or "")
+        buckets.setdefault(key, []).append((name, entry))
+    queues = list(buckets.values())
+    ordered = []
+    idx = 0
+    while queues:
+        next_queues = []
+        for queue in queues:
+            if idx < len(queue):
+                ordered.append(queue[idx])
+                if idx + 1 < len(queue):
+                    next_queues.append(queue)
+        queues = next_queues
+        idx += 1
+    return ordered
 
 
 def fetch_snapshot(config, entry):

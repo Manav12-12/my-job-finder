@@ -2,7 +2,7 @@
 
 ## Bundled internship feeds
 
-The bundled registry enables 254 unique sources with `source_concurrency` set to `16` and `filters.max_age_days` set to `45`.
+The bundled registry enables 255 unique sources with `source_concurrency` set to `12` and `filters.max_age_days` set to `45`.
 The bundled `sources.json` filters keep AI, machine learning, cybersecurity, and software/web development roles with worldwide, India, Bengaluru hybrid, or uncertain eligibility, and include `unspecified` employment alongside internships, apprenticeships, part-time, and contract roles so legitimate remote and internship postings without explicit employment tags are retained.
 Listings with a publication or source-updated timestamp older than `filters.max_age_days` are filtered out at ingestion time.
 
@@ -12,7 +12,7 @@ Listings with a publication or source-updated timestamp older than `filters.max_
   The adapter parses `approved_date` (including `GMT+0530` offsets) or ISO 8601 `updated_at` into UTC ISO 8601 `published_at` timestamps and maps `details` into the plain-text description.
   Work-from-home listings retain the supplied geographic restrictions and appear as uncertain when no location is supplied.
   The feed requires a future registration deadline and excludes listings marked as closed or awaiting registration.
-- **Internshala** fetches up to `max_pages` pages (configured to `2` in `sources.json`) concurrently across 17 default work-from-home technical categories covering computer science, web development, software development, AI, cybersecurity, machine learning, data science, generative AI, NLP, computer vision, network security, ethical hacking, Python/Django, backend development, cloud computing, data engineering, and DevOps.
+- **Internshala** is split into two parallel focused entries (`Internshala` for AI/ML/Data/Cybersecurity and `Internshala Software` for Software/Backend/Cloud/DevOps) covering 17 work-from-home technical categories concurrently.
   It extracts `published_at` timestamps from the 10-digit Unix epoch suffix on Internshala listing URLs and falls back to parsing relative status badges (such as "Just now", "Today", "Yesterday", "Few hours ago", "N days ago", "N weeks ago", and "30+ days ago").
   Matching listings are deduplicated by URL across categories and pages.
 - **SimplifyJobs Summer2027**, **SimplifyJobs Summer2026**, **SimplifyJobs New Grad**, **vanshb03 Summer2026**, and **vanshb03 Summer2027** each read `.github/scripts/listings.json` from the repository's `dev` branch.
@@ -46,7 +46,7 @@ Listings with a publication or source-updated timestamp older than `filters.max_
 
 The December 3, 2026 review added 12 distinct employer boards to the 65 existing sources.
 A subsequent expansion added 24 verified high-signal sources across public feeds and ATS APIs: `simplify2026`, `vanshb03_2027`, `remoteok`, `workingnomads`, Greenhouse boards (`chainguard`, `tailscale`, `labelbox`, `snorkelai`, `bishopfox`), Ashby boards (`cohere`, `perplexity`, `elevenlabs`, `modal`, `langchain`, `sierra`, `semgrep`, `socket`, `vanta`, `supabase`, `cognition`, `deepgram`, `writer`), Lever board (`spotify`), and SmartRecruiters board (`BoschGroup`).
-The latest live-verified expansion scaled the bundled registry to 254 unique enabled sources, adding Rippling (`rippling`), 6 SmartRecruiters boards (`Freshworks`, `Wise`, `WesternDigital`, `Continental`, `Experian`, `ServiceNow`), 6 Lever boards (`meesho`, `paytm`, `wealthfront`, `neon`, `rigetti`, `weride`), 44 Greenhouse boards, 44 Ashby boards, 7 Reddit tech hiring subreddits, 3 replacement Mastodon instances (`fosstodon.org`, `techhub.social`, `sigmoid.social`), 4 RSS feeds (`jobscollider`, `fossjobs`, `nodesk`, `cybersecurityjobsite`), and filtered feeds for We Work Remotely, Remotive, and Jobicy.
+The latest live-verified expansion scaled the bundled registry to 255 unique enabled sources, adding Rippling (`rippling`), 6 SmartRecruiters boards (`Freshworks`, `Wise`, `WesternDigital`, `Continental`, `Experian`, `ServiceNow`), 6 Lever boards (`meesho`, `paytm`, `wealthfront`, `neon`, `rigetti`, `weride`), 44 Greenhouse boards, 44 Ashby boards, 7 Reddit tech hiring subreddits, 3 replacement Mastodon instances (`fosstodon.org`, `techhub.social`, `sigmoid.social`), 4 RSS feeds (`jobscollider`, `fossjobs`, `nodesk`, `cybersecurityjobsite`), split Internshala feeds, and filtered feeds for We Work Remotely, Remotive, and Jobicy.
 Spam gig platforms such as Mercor and Turing are explicitly excluded from the registry.
 The registry favors employers with India openings or early-career AI, security, and remote software hiring.
 Each addition uses the employer's board on a documented public API.
@@ -102,7 +102,7 @@ Five listings from CloudSEK, Enterpret, and Instawork were onsite-only and retur
   Non-India geographic restrictions (such as US/UK/EU/Canada-only clauses) and security-clearance, ITAR, or US-citizenship requirements are classified as `restricted` while avoiding false positives on benefits-only text.
   Bare remote and broad, ambiguous regional labels such as APAC remain `uncertain`.
 - Workspace filtering includes a **Posted** recency selector (`Last 24 hours`, `Last 3 days`, `Last 7 days`, `Last 14 days`, `Last 30 days`) across both local server and static export modes, and cards display a **New** badge when a listing has a real source `published_at` timestamp within the last 3 days.
-- The boards reuse bounded HTTP reads with transparent gzip/deflate decompression and run in parallel according to `source_concurrency` (`16` in `sources.json`).
+- The boards reuse bounded HTTP reads with transparent gzip/deflate decompression, per-host concurrency capping, and jittered transient retry handling, running in parallel according to `source_concurrency` (`12` in `sources.json`).
   The app schedules refreshes every 10 hours, and source errors are recorded without an automatic retry.
   Employer names and returned listing links are preserved, and the catalog tracks source provenance alongside them.
   Keep Jobicy automated sync passes at least an hour apart and follow Remotive's polling guidance when forcing repeated refreshes.

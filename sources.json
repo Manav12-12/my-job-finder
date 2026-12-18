@@ -1,6 +1,6 @@
 {
   "http": {
-    "timeout_seconds": 18,
+    "timeout_seconds": 25,
     "max_bytes": 33554432,
     "page_size": 100,
     "max_pages": 20
@@ -136,6 +136,7 @@
     {
       "type": "unstop",
       "company": "Unstop",
+      "max_pages": 1,
       "queries": [
         "machine learning",
         "artificial intelligence",
@@ -151,7 +152,38 @@
         "backend"
       ]
     },
-    {"type": "internshala", "company": "Internshala", "max_pages": 2},
+    {
+      "type": "internshala",
+      "company": "Internshala",
+      "max_pages": 1,
+      "categories": [
+        "work-from-home-artificial-intelligence-ai-internships",
+        "work-from-home-machine-learning-internships",
+        "work-from-home-data-science-internships",
+        "work-from-home-generative-ai-internships",
+        "work-from-home-natural-language-processing-nlp-internships",
+        "work-from-home-computer-vision-internships",
+        "work-from-home-cyber-security-internships",
+        "work-from-home-network-security-internships",
+        "work-from-home-ethical-hacking-internships"
+      ]
+    },
+    {
+      "type": "internshala",
+      "name": "Internshala Software",
+      "company": "Internshala",
+      "max_pages": 1,
+      "categories": [
+        "work-from-home-computer-science-internships",
+        "work-from-home-web-development-internships",
+        "work-from-home-software-development-internships",
+        "work-from-home-python-django-internships",
+        "work-from-home-backend-development-internships",
+        "work-from-home-cloud-computing-internships",
+        "work-from-home-data-engineering-internships",
+        "work-from-home-devops-internships"
+      ]
+    },
     {"type": "simplify", "company": "SimplifyJobs"},
     {"type": "simplify_newgrad", "company": "SimplifyJobs New Grad"},
     {"type": "vanshb03", "company": "vanshb03"},
@@ -313,5 +345,5 @@
     {"type": "ashby", "board": "weaviate", "company": "Weaviate"},
     {"type": "ashby", "board": "zapier", "company": "Zapier"}
   ],
-  "source_concurrency": 16
+  "source_concurrency": 12
 }

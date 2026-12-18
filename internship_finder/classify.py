@@ -221,6 +221,7 @@ _LOW_QUALITY_COMPANY_RE = re.compile(
     r"remotasks|mindrift|alignerr|"
     r"outlier(?:\.?ai|\s+ai)?|"
     r"micro1|mercor|cloud\s+counselage|"
+    r"upwork|rise\s+data\s+labs|rustlabs|transperfect|"
     r"inamigos(?:\s+foundation)?|"
     r"queens\s+of\s+change(?:\s+foundation)?|"
     r"women\s+first\s+india(?:\s+foundation)?|"
@@ -335,6 +336,13 @@ _LOW_QUALITY_TITLE_RE = re.compile(
     r"\b(?:ai|llm|gen[\s-]*ai|generative\s+ai)(?:\s+[\w&/+-]+){0,3}\s+trainers?\b|"
     r"\btrainers?\s*[-:\u2013\u2014]\s*(?:ai|ml|llm|gen[\s-]*ai|cyber[\s-]*security|data\s+science)\b|"
     r"\bfor\s+ai\s+training\b|"
+    r"\bai\s+training\b|"
+    r"\btask\s+authors?\b|"
+    r"/\s*task\b|"
+    r"\bai\s+(?:agent\s+)?evaluators?\b|"
+    r"\bai\s+coding\s+assistant\s+evaluation\b|"
+    r"\btechnical\s+mentor\b|"
+    r"\bcontract\s+it\s+instructor\b|"
     r"\bai\s+(?:data|training)\s+(?:specialists?|contributors?)\b|"
     r"\b(?:ai\s+data|data|ai|llm|search\s+quality|response|model|ads?)\s+raters?\b|"
     r"\b(?:(?:ai\s+|ml\s+)?data|ai|ml|image|text|video|audio|lidar)\s+(?:annotators?|labell?ers?)\b|"
@@ -478,8 +486,10 @@ def is_low_quality_post(job) -> bool:
     raw_pay_status = _text(job.get("pay_status")).lower()
     if raw_pay_status in ("paid", "unpaid", "unspecified"):
         pay_status = raw_pay_status
-    else:
+    elif company and _NGO_COMPANY_RE.search(company) and not _LEGIT_FOUNDATION_RE.search(company):
         pay_status = pay_info(job)["status"]
+    else:
+        pay_status = ""
     return is_low_quality_listing(title, company, description, pay_status=pay_status)
 
 _EXPLICIT_EXPERIENCE = {"entry-level", "mid-level", "senior", "phd"}
