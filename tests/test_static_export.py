@@ -178,6 +178,75 @@ class StaticExportTests(unittest.TestCase):
         fresh_job = next(job for job in catalog["jobs"] if job["title"] == "LLM Evaluation Intern")
         self.assertGreater(fresh_job["pub_ms"], ml_jobs[0]["pub_ms"])
 
+    def test_export_static_filters_low_quality_cached_listings(self):
+        with self.product.store() as store:
+            store.refresh("quality-static", [
+                {
+                    "url": "https://example.org/ngo-spam",
+                    "title": "Software Intern",
+                    "company": "InAmigos Foundation",
+                    "description": "Unpaid community outreach internship.",
+                    "eligibility": "india",
+                    "employment": "internship",
+                    "category": "machine-learning",
+                    "published_at": "2026-12-09T10:00:00Z",
+                },
+                {
+                    "url": "https://example.org/ai-video-spam",
+                    "title": "AI Video Generation Intern",
+                    "company": "MediaCorp",
+                    "description": "Generate AI videos.",
+                    "eligibility": "worldwide",
+                    "employment": "internship",
+                    "category": "machine-learning",
+                    "published_at": "2026-12-09T11:00:00Z",
+                },
+                {
+                    "url": "https://example.org/campus-spam",
+                    "title": "BITS Pilani - Software Engineering Intern",
+                    "company": "BigTech",
+                    "description": "Campus exclusive internship.",
+                    "eligibility": "india",
+                    "employment": "internship",
+                    "category": "machine-learning",
+                    "published_at": "2026-12-09T12:00:00Z",
+                },
+                {
+                    "url": "https://example.org/outlier-spam",
+                    "title": "Python Developer",
+                    "company": "Outlier AI",
+                    "description": "Flexible remote coding.",
+                    "eligibility": "worldwide",
+                    "employment": "contract",
+                    "category": "software",
+                    "pay": "$35/hr",
+                    "published_at": "2026-12-09T13:00:00Z",
+                },
+                {
+                    "url": "https://example.org/legit-ai",
+                    "title": "Applied ML Intern",
+                    "company": "Anthropic",
+                    "description": "Research and build evaluation tools in Python.",
+                    "eligibility": "worldwide",
+                    "employment": "internship",
+                    "category": "machine-learning",
+                    "pay": "$8,000/mo",
+                    "published_at": "2026-12-09T14:00:00Z",
+                },
+            ])
+        out = self.root / "dist-quality"
+        export_static(self.product, out)
+        catalog = json.loads((out / "data" / "catalog.json").read_text(encoding="utf-8"))
+        urls = {job["url"] for job in catalog["jobs"]}
+        self.assertIn("https://example.org/legit-ai", urls)
+        for bad in (
+            "https://example.org/ngo-spam",
+            "https://example.org/ai-video-spam",
+            "https://example.org/campus-spam",
+            "https://example.org/outlier-spam",
+        ):
+            self.assertNotIn(bad, urls)
+
     def test_export_backup_includes_private_state_and_saved_snapshots(self):
         backup_path = self.root / "my-backup.json"
         summary = export_backup(self.product, backup_path)
@@ -334,6 +403,96 @@ class StaticExportTests(unittest.TestCase):
           app.filterJobsForRoute(routeSample, "/paid-work", nowSec, {{ appliedSet, dismissedSet }}).map((j) => j.url),
           []
         );
+
+        // matchesPosted parity across windows, tiers, clock skew, and undated records
+        const fixedNowSec = Math.floor(Date.parse("2026-12-15T12:00:00Z") / 1000);
+        const jobAt = (iso, tier = 0) => ({{
+          url: "https://ex/job-" + iso + "-" + tier,
+          title: "ML Intern",
+          company: "Lab",
+          employment: "internship",
+          eligibility: "worldwide",
+          category: "machine-learning",
+          sources: ["greenhouse:lab"],
+          pub_tier: tier,
+          pub_ms: iso ? Date.parse(iso) : 0,
+          pub_iso: iso || "",
+          pub_kind: tier === 0 ? "Published" : tier === 1 ? "Publication date unknown · Source updated" : "Publication date unknown · First seen",
+        }});
+        const j12h = jobAt("2026-12-15T00:00:00Z", 0);
+        const j24hExact = jobAt("2026-12-14T12:00:00Z", 0);
+        const j24hPlus1s = jobAt("2026-12-14T11:59:59Z", 0);
+        const j3dExact = jobAt("2026-12-12T12:00:00Z", 0);
+        const j5d = jobAt("2026-12-10T12:00:00Z", 0);
+        const j10d = jobAt("2026-12-05T12:00:00Z", 0);
+        const j20d = jobAt("2026-11-25T12:00:00Z", 0);
+        const j40d = jobAt("2026-11-05T12:00:00Z", 0);
+        const jTier1 = jobAt("2026-12-15T06:00:00Z", 1);
+        const jTier2 = jobAt("2026-12-15T06:00:00Z", 2);
+        const jUndated = jobAt("", 3);
+        const jFuture30m = jobAt("2026-12-15T12:30:00Z", 0);
+        const jFuture2h = jobAt("2026-12-15T14:00:00Z", 0);
+
+        assert.strictEqual(app.matchesPosted(j40d, "", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(jUndated, "", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(j12h, "90d", fixedNowSec), false);
+        assert.strictEqual(app.matchesPosted(j12h, "24h", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(j24hExact, "24h", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(j24hPlus1s, "24h", fixedNowSec), false);
+        assert.strictEqual(app.matchesPosted(j3dExact, "3d", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(j5d, "3d", fixedNowSec), false);
+        assert.strictEqual(app.matchesPosted(j5d, "7d", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(j10d, "7d", fixedNowSec), false);
+        assert.strictEqual(app.matchesPosted(j10d, "14d", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(j20d, "14d", fixedNowSec), false);
+        assert.strictEqual(app.matchesPosted(j20d, "30d", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(j40d, "30d", fixedNowSec), false);
+        assert.strictEqual(app.matchesPosted(jTier1, "24h", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(jTier2, "24h", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(jUndated, "30d", fixedNowSec), false);
+        assert.strictEqual(app.matchesPosted(jFuture30m, "24h", fixedNowSec), true);
+        assert.strictEqual(app.matchesPosted(jFuture2h, "30d", fixedNowSec), false);
+
+        // Freshness New badge parity: tier 0 within 3 days only
+        const emptySet = new Set();
+        assert(app.renderListingCard(j12h, "", emptySet, emptySet, fixedNowSec).includes('<span class="fresh-badge">New</span>'));
+        assert(app.renderListingCard(j3dExact, "", emptySet, emptySet, fixedNowSec).includes('<span class="fresh-badge">New</span>'));
+        assert(!app.renderListingCard(j5d, "", emptySet, emptySet, fixedNowSec).includes('fresh-badge'));
+        assert(!app.renderListingCard(jTier1, "", emptySet, emptySet, fixedNowSec).includes('fresh-badge'));
+        assert(!app.renderListingCard(jTier2, "", emptySet, emptySet, fixedNowSec).includes('fresh-badge'));
+
+        // optionLabel posted labels parity
+        assert.strictEqual(app.optionLabel("24h"), "Last 24 hours");
+        assert.strictEqual(app.optionLabel("3d"), "Last 3 days");
+        assert.strictEqual(app.optionLabel("7d"), "Last 7 days");
+        assert.strictEqual(app.optionLabel("14d"), "Last 14 days");
+        assert.strictEqual(app.optionLabel("30d"), "Last 30 days");
+
+        // Sources view renders Active yielding sources, filter bar, and outage-first sorting
+        const srcHtml = app.renderSourcesView({{
+          refresh_interval: 36000,
+          last_refresh: fixedNowSec - 60,
+          next_due: fixedNowSec + 35940,
+          counts: {{ listings: 7, missing_dates: 0, multiple_sources: 0 }},
+          sources: [
+            {{ source: "greenhouse:zero", status: "ok", count: 0 }},
+            {{ source: "greenhouse:pending", status: "pending", count: null }},
+            {{ source: "greenhouse:low", status: "ok", count: 2 }},
+            {{ source: "greenhouse:high", status: "ok", count: 5 }},
+            {{ source: "greenhouse:broken", status: "error", count: 0, error: "503" }},
+          ],
+        }});
+        assert(srcHtml.includes("<dt>Active yielding sources</dt><dd>2</dd>"));
+        assert(srcHtml.includes('id="source-search"'));
+        assert(srcHtml.includes('class="sources-filter"'));
+        const ordered = Array.from(srcHtml.matchAll(/<h3>([^<]+)<\\/h3>/g), (m) => m[1]);
+        assert.deepStrictEqual(ordered, [
+          "greenhouse:broken",
+          "greenhouse:high",
+          "greenhouse:low",
+          "greenhouse:zero",
+          "greenhouse:pending",
+        ]);
 
         // XSS URL guard
         assert.strictEqual(app.safeHttpUrl("javascript:alert(1)"), "");

@@ -14,6 +14,7 @@ from .classify import (
     _publication_tier_asc,
     compact_location,
     experience_level,
+    is_low_quality_post,
     is_non_listing_post,
     is_remote_listing,
     pay_info,
@@ -178,6 +179,8 @@ def _include_in_public_catalog(job, now):
     if job.get("stale"):
         return False
     if is_non_listing_post(job):
+        return False
+    if is_low_quality_post(job):
         return False
     expiry = job.get("expires_at")
     if expiry is not None and expiry <= now:
