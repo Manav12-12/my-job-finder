@@ -566,6 +566,103 @@ async function handleResumeSubmit(form, submitter) {
   }
 }
 
+function normalizeSourceFilter(raw) {
+  const value = String(raw || "").trim().toLowerCase();
+  if (!value || value === "all" || value.startsWith("all ")) return "all";
+  if (value === "yielding" || value.startsWith("yielding")) return "yielding";
+  if (value === "error" || value === "outage" || value === "outages" || value.startsWith("outage")) return "error";
+  if (value === "zero" || value === "zero-yield" || value === "zero yield" || value.startsWith("zero")) return "zero";
+  if (value === "pending" || value.startsWith("pending")) return "pending";
+  return value;
+}
+
+function getSourceCardState(card) {
+  if (card.dataset.state) return normalizeSourceFilter(card.dataset.state);
+  const status = (card.dataset.status || "").toLowerCase();
+  if (status === "error" || status === "outage") return "error";
+  if (status === "pending") return "pending";
+  if (status === "ok") {
+    const count = Number(card.dataset.count ?? card.dataset.yield);
+    return Number.isFinite(count) && count > 0 ? "yielding" : "zero";
+  }
+  const tagText = (card.querySelector(".tags")?.textContent || "").toLowerCase();
+  if (tagText.includes("outage") || card.querySelector(".tags .attention")) return "error";
+  if (tagText.includes("awaiting") || tagText.includes("pending")) return "pending";
+  for (const dt of card.querySelectorAll("dt")) {
+    if (dt.textContent && dt.textContent.toLowerCase().includes("yield")) {
+      const dd = dt.nextElementSibling;
+      const count = Number.parseInt(dd?.textContent || "", 10);
+      return Number.isFinite(count) && count > 0 ? "yielding" : "zero";
+    }
+  }
+  return "zero";
+}
+
+function getSourceFilterButtonValue(button) {
+  const raw =
+    button.dataset.sourceFilter ||
+    button.dataset.filter ||
+    button.dataset.status ||
+    button.textContent ||
+    "";
+  return normalizeSourceFilter(raw);
+}
+
+function setActiveSourceFilterButton(filterBar, activeBtn) {
+  for (const btn of filterBar.querySelectorAll("button")) {
+    const active = btn === activeBtn;
+    btn.classList.toggle("is-active", active);
+    btn.setAttribute("aria-pressed", active ? "true" : "false");
+  }
+}
+
+function applySourcesFilter() {
+  const section = document.querySelector("#sources");
+  if (!section) return;
+  const filterBar = section.querySelector(".sources-filter");
+  const grid = section.querySelector(".source-grid");
+  if (!filterBar || !grid) return;
+
+  const searchInput = filterBar.querySelector("#source-search");
+  const query = (searchInput?.value || "").trim().toLowerCase();
+  const activeBtn = filterBar.querySelector('button.is-active, button[aria-pressed="true"]');
+  const activeFilter = activeBtn ? getSourceFilterButtonValue(activeBtn) : "all";
+
+  const cards = Array.from(grid.querySelectorAll(".source"));
+  let visible = 0;
+  for (const card of cards) {
+    const state = getSourceCardState(card);
+    const matchesStatus = activeFilter === "all" || state === activeFilter;
+    let matchesQuery = true;
+    if (query) {
+      const name = card.dataset.source || card.querySelector("h3")?.textContent || "";
+      const err = card.querySelector(".error")?.textContent || "";
+      matchesQuery = `${name} ${err}`.toLowerCase().includes(query);
+    }
+    const show = matchesStatus && matchesQuery;
+    card.hidden = !show;
+    if (show) visible += 1;
+  }
+
+  const statusEl = section.querySelector("#sources-filter-status, .sources-filter-count");
+  if (statusEl) {
+    statusEl.textContent = `Showing ${visible} of ${cards.length} sources`;
+  }
+
+  let emptyEl = section.querySelector(".sources-empty");
+  if (cards.length > 0 && visible === 0) {
+    if (!emptyEl) {
+      emptyEl = document.createElement("p");
+      emptyEl.className = "panel sources-empty";
+      emptyEl.textContent = "No sources match this filter.";
+      grid.after(emptyEl);
+    }
+    emptyEl.hidden = false;
+  } else if (emptyEl) {
+    emptyEl.hidden = true;
+  }
+}
+
 async function handleRefreshSubmit(form, submitter) {
   if (refreshing) return;
   const sources = document.querySelector("#sources");
@@ -610,7 +707,28 @@ async function handleRefreshSubmit(form, submitter) {
     const nextSources = doc.querySelector("#sources");
     const liveSources = document.querySelector("#sources");
     if (nextSources && liveSources) {
+      const prevSearch = liveSources.querySelector("#source-search")?.value || "";
+      const prevActiveBtn = liveSources.querySelector(
+        '.sources-filter button.is-active, .sources-filter button[aria-pressed="true"]'
+      );
+      const prevFilter = prevActiveBtn ? getSourceFilterButtonValue(prevActiveBtn) : "all";
       liveSources.replaceWith(nextSources);
+      const nextFilterBar = nextSources.querySelector(".sources-filter");
+      if (nextFilterBar) {
+        const nextSearch = nextFilterBar.querySelector("#source-search");
+        if (nextSearch && prevSearch) nextSearch.value = prevSearch;
+        if (prevFilter && prevFilter !== "all") {
+          for (const btn of nextFilterBar.querySelectorAll("button")) {
+            if (getSourceFilterButtonValue(btn) === prevFilter) {
+              setActiveSourceFilterButton(nextFilterBar, btn);
+              break;
+            }
+          }
+        }
+        if (prevSearch || prevFilter !== "all") {
+          applySourcesFilter();
+        }
+      }
     }
 
     setNotice(REFRESH_MESSAGES[data.outcome] || REFRESH_MESSAGES.complete);
@@ -654,6 +772,25 @@ document.addEventListener("click", (event) => {
       syncFilterControls(filterForm, new URLSearchParams());
     }
     loadListingsView(resetLink.getAttribute("href"), { pushState: true });
+    return;
+  }
+
+  const sourceFilterBtn = event.target.closest(".sources-filter button");
+  if (sourceFilterBtn) {
+    event.preventDefault();
+    const filterBar = sourceFilterBtn.closest(".sources-filter");
+    if (filterBar) {
+      setActiveSourceFilterButton(filterBar, sourceFilterBtn);
+    }
+    applySourcesFilter();
+  }
+});
+
+document.addEventListener("input", (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLInputElement)) return;
+  if (target.id === "source-search" || target.closest(".sources-filter")) {
+    applySourcesFilter();
   }
 });
 
@@ -711,4 +848,11 @@ window.addEventListener("popstate", () => {
     pushState: false,
     syncForm: true,
   });
+});
+
+document.addEventListener("DOMContentLoaded", () => {
+  const searchInput = document.querySelector("#sources .sources-filter #source-search");
+  if (searchInput && searchInput.value.trim()) {
+    applySourcesFilter();
+  }
 });
