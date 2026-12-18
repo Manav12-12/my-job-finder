@@ -24,10 +24,11 @@ Use the **Source** filter to show leads from a specific freelance platform or co
 Marketplace leads with no stated deadline have a local recheck cutoff and disappear from active views after it.
 Search looks across listing titles, companies, locations, descriptions, sources, pay, and experience labels, with support for common tech aliases, quoted phrases, `OR` queries, and `-exclude` terms.
 Cards preview long descriptions and provide **Read full description** to expand them.
-Use the category, eligibility, employment, source, experience level (including **PhD / Doctoral**), pay, and listing-status filters (plus the application-status filter in **Applied**) alongside the sort selector to narrow and order results.
+Use the category, eligibility, employment, source, experience level (including **PhD / Doctoral**), pay, **Posted** recency (`Last 24 hours`, `Last 3 days`, `Last 7 days`, `Last 14 days`, `Last 30 days`), and listing-status filters (plus the application-status filter in **Applied**) alongside the sort selector to narrow and order results.
 With JavaScript enabled, changing a filter or sort selector updates the listings immediately in place while keeping **Search** and **Reset** working with or without scripts.
 By default, listings appear in a source-diversified random order that refreshes on each load (with a **Shuffle order** button to re-shuffle in place), unless you sort by **Latest first** or another explicit order.
 When sorted by **Latest first**, real source publication dates rank ahead of source-updated and first-seen fallbacks.
+Listings with a real source publication date within the last 3 days display a **New** badge on the card.
 When publication is unknown, the card labels its source-updated or first-seen date separately.
 Dates with no supplied time zone use UTC for ordering and display their time zone as unspecified.
 
@@ -48,8 +49,8 @@ Save an empty field to clear the resume.
 ## Workspace design
 
 The workspace uses a deep plum-black background, dark violet panels, and lavender links and focus rings.
-Listing cards carry high-contrast badges for employment type, experience level (including a distinct orchid badge for PhD / Doctoral roles), pay, eligibility, listing state, application state, emerald **Saved** bookmarks, and active **Selected** job highlights.
-The Sources view uses amber badges for outages.
+Listing cards carry high-contrast badges for fresh **New** postings (published within the last 3 days), employment type, experience level (including a distinct orchid badge for PhD / Doctoral roles), pay, eligibility, listing state, application state, emerald **Saved** bookmarks, and active **Selected** job highlights.
+The **Sources** view uses amber badges for outages and provides search plus status filter buttons (**All**, **Yielding**, **Outages**, and **Zero yield**) to inspect large source registries quickly.
 Filters and source cards reflow on small screens, and navigation, actions, and expandable fit details use native links, forms, and disclosures.
 Figma handoff is pending an approved design file.
 
@@ -68,7 +69,7 @@ The server checks for a due refresh at startup and once a minute while running.
 It refreshes every 10 hours from the last completed refresh and catches up on startup if that time passed while the server was stopped.
 Use **Refresh sources** in the browser or the `refresh` command to run a refresh immediately and reset the 10-hour interval on completion.
 Browser, scheduled, and CLI refreshes share a lock when using the same data directory.
-The **Sources** view shows the 10-hour cadence, last completed refresh, next due time, and each source's latest outcome, last attempt, last success, snapshot freshness, and listing count from its latest successful refresh.
+The **Sources** view shows the 10-hour cadence, last completed refresh, next due time, active yielding and outage summaries, filterable source health cards, and each source's latest outcome, last attempt, last success, snapshot freshness, and listing count from its latest successful refresh.
 Configured sources awaiting their first attempt are identified explicitly.
 A source failure keeps its previous snapshot and allows other sources to refresh.
 A completed cycle with source errors still advances the schedule.
@@ -107,35 +108,37 @@ Pass the parsed contents of `sources.json` to `internship_finder.sources.fetch(c
 Each job has eight string fields: `url`, `title`, `company`, `description`, `location`, `eligibility`, `employment`, and `category`.
 The description is plain text, and multiple locations are joined with semicolons.
 
-- For Greenhouse, Lever, and Ashby entries, set `type`, `board` (the careers page slug), and `company`.
+- For Greenhouse, Lever, Ashby, SmartRecruiters, and Rippling entries, set `type`, `board` (the careers page slug), and `company`.
   Select Lever's EU instance with `"region": "eu"`.
-  Lever uses offset pagination up to `http.max_pages`, with `http.page_size` results per request.
-- The bundled `remotive` and `jobicy` connectors use their public listings endpoints and keep each provider's listing link and source attribution.
+  Lever and SmartRecruiters use offset pagination up to `http.max_pages`, with `http.page_size` results per request.
+- The bundled `remotive` and `jobicy` connectors use their public listings endpoints (including optional `category` filtering on Remotive and `industry`/`tag` filtering on Jobicy) and keep each provider's listing link and source attribution.
   Use the app as a private catalog and follow the [Remotive API terms](https://github.com/remotive-com/remote-jobs-api) and [Jobicy fair-use guidelines](https://github.com/Jobicy/remote-jobs-api).
 - The `himalayas` connector searches India-compatible remote listings for several specialty terms and preserves its returned application link.
-  The `weworkremotely` connector reads its public remote feed.
-  The catalog hides expired listings from both sources.
+  The `weworkremotely` connector supports the main feed plus category feeds (`programming`, `fullstack`, `backend`, `frontend`, and `devops`).
+  Additional public remote and security RSS feeds are supported via `jobscollider`, `fossjobs`, `nodesk`, `cybersecurityjobsite`, `jobspresso`, and `pythonorg`.
+  The catalog hides expired listings from Himalayas, We Work Remotely, and Unstop.
   See the [Himalayas API terms](https://himalayas.app/api) and [We Work Remotely feed](https://weworkremotely.com/remote-job-rss-feed).
+- The `internshala` connector fetches up to `max_pages` pages across 17 default work-from-home technical categories concurrently and extracts publication timestamps from listing URL Unix epochs or relative status badges.
 - For an import feed, set `type` to `rss` or `json`, supply its HTTP(S) `url` and a fallback `company`, and set `authorized` to `true` once you have permission to import it.
   JSON accepts a list of jobs or an object with a `jobs` list.
   Supply `title`, `url`, and optionally `company`, `description`, `location`, `locations`, `employment`, `workplace`, and `eligibility` on each JSON job.
   The XML importer accepts RSS items and Atom entries.
 - Set `enabled` to `false` to skip a source.
-  HTTP reads use a socket timeout and a response size limit.
+  HTTP reads use a socket timeout and a response size limit, with transparent gzip/deflate decompression.
   Request and feed parsing errors propagate to the caller.
 
 The filters select AI and machine learning, cybersecurity, and software/web development roles (keeping general software on ATS boards focused on internships, apprenticeships, part-time, and contract roles while capturing broad software freelance and remote work across freelance boards, forums, and social feeds).
-Upwork listings are excluded.
+Quality and refinement guards exclude Upwork links, job-seeker or self-promotion posts, freelance AI trainer or data-annotator gigs, pay-to-intern fees, campus-only or high-school-only listings, non-technical unpaid NGO posts, and non-India geographic or security-clearance restrictions.
+The `filters.max_age_days` setting (45 days in the bundled config) drops listings whose publication or source-updated timestamp is older than the configured age window.
 The bundled employment filter keeps internships, apprenticeships, part-time roles, contract roles, and unspecified listings.
 The default geography filter keeps `worldwide`, `india`, `bengaluru-hybrid`, and `uncertain` listings.
 A bare remote label yields `uncertain` when there is no further geographic evidence.
 Add `restricted` to `filters.eligibility` to include listings with location constraints outside the target geography.
-The bundled `sources.json` enables 127 sources, including live freelance, social, forum, remote, and internship feeds from Freelancer.com, Reddit (`r/forhire`, `r/hiring`, `r/jobbit`, `r/remotejs`, `r/webdevjobs`, `r/RemoteJobs`, `r/internships`), Hacker News (`Who is hiring?` and `Seeking freelancer?`), Mastodon (`hachyderm.io` and `mastodon.social`), Lobste.rs, Internshala, Jobspresso, Python.org, Arbeitnow, We Work Remotely Programming, and SimplifyJobs New Grad alongside the existing ATS and internship feeds.
+The bundled `sources.json` enables 254 unique sources across ATS boards (109 Greenhouse, 64 Ashby, 12 Lever, 7 SmartRecruiters, and 1 Rippling), GitHub internship trackers (`SimplifyJobs`, `SimplifyJobs Summer 2026`, `SimplifyJobs New Grad`, `vanshb03`, and `vanshb03 Summer 2027`), remote and security boards (`Remotive`, `Jobicy`, `Himalayas`, `We Work Remotely`, `RemoteOK`, `Working Nomads`, `Jobspresso`, `Python.org`, `Arbeitnow`, `JobsCollider`, `FOSSJobs`, `NoDesk`, and `CyberSecurityJobsite`), India-focused feeds (`Internshala`, `Unstop`, `InternScan`, `InternScan Global`, and `ATRISI`), and freelance/community sources (`Freelancer.com`, 14 Reddit tech hiring subreddits, Hacker News `Who is hiring?` and `Seeking freelancer?`, 6 Mastodon feeds across `mastodon.social`, `fosstodon.org`, `techhub.social`, and `sigmoid.social`, and `Lobste.rs`).
 Himalayas runs India-filtered internship searches for recent listings and targeted terms alongside its broader role keyword searches.
-The app also checks the Unstop public internship API, the SimplifyJobs Summer2027 and vanshb03 Summer2026 GitHub feeds, the InternScan India and global feeds, and ATRISI's structured employer posting.
 See [Source coverage](docs/source-coverage.md#bundled-internship-feeds) for query and filtering details.
 An onsite-only result stays out of the default views even if an internship feed includes it.
-`source_concurrency` controls how many sources are fetched in parallel.
+`source_concurrency` (set to 16 in `sources.json`, up to 32 supported) controls how many sources are fetched in parallel.
 The source health view reports failures per source and keeps the previous successful snapshot when a source fails.
 
 Run the source tests with `uv run --locked python -m unittest discover -s tests -v`.
