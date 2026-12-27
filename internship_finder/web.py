@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -17,7 +18,7 @@ from http import HTTPStatus
 from http.client import HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Thread, current_thread, main_thread
 from time import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -1281,8 +1282,22 @@ def serve(product, port=8765):
     with CatalogServer(product, port) as server:
         worker = Thread(target=scheduled_refresh, args=(product, stop), daemon=True)
         worker.start()
+        previous_sigterm = None
+        if current_thread() is main_thread():
+            shutting_down = Event()
+
+            def _handle_sigterm(signum, frame):
+                if shutting_down.is_set():
+                    return
+                shutting_down.set()
+                stop.set()
+                Thread(target=server.shutdown, daemon=True).start()
+
+            previous_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
         print(f"Internship Finder is listening on http://127.0.0.1:{server.server_port}", flush=True)
         try:
             server.serve_forever()
         finally:
             stop.set()
+            if previous_sigterm is not None:
+                signal.signal(signal.SIGTERM, previous_sigterm)

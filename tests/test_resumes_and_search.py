@@ -392,6 +392,51 @@ class TrackWorkModeContractualAndCapTests(unittest.TestCase):
                 self.assertEqual(active_urls, {"https://ex/new-fresh", "https://ex/old-saved"})
                 self.assertEqual(store.dismissed_urls(), ["https://ex/old-dismissed"])
 
+    def test_serve_shuts_down_cleanly_on_sigterm(self):
+        import select
+        import signal
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state_dir = root / "state"
+            config_path = root / "sources.json"
+            config_path.write_text('{"sources": []}', encoding="utf-8")
+            proc = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-m",
+                    "internship_finder",
+                    "--data-dir",
+                    str(state_dir),
+                    "--config",
+                    str(config_path),
+                    "serve",
+                    "--port",
+                    "0",
+                ],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            try:
+                ready, _, _ = select.select([proc.stdout], [], [], 10)
+                self.assertTrue(ready, "Server did not announce listening address")
+                line = proc.stdout.readline()
+                self.assertIn("http://127.0.0.1:", line)
+                proc.send_signal(signal.SIGTERM)
+                exit_code = proc.wait(timeout=5)
+                self.assertEqual(exit_code, 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()
