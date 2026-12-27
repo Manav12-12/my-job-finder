@@ -1,12 +1,8 @@
-name: Refresh and Deploy GitHub Pages
+name: Decommission GitHub Pages
 
 on:
-  schedule:
-    # Runs at 00:17, 10:17, and 20:17 UTC (every 10 hours, off the top-of-the-hour spike).
-    - cron: "17 */10 * * *"
-  workflow_dispatch:
   push:
-    branches: [main, master, build]
+    branches: [main]
 
 permissions:
   contents: read
@@ -20,63 +16,29 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
-      - name: Checkout repository
-        id: checkout
-        continue-on-error: true
-        uses: actions/checkout@v7
-
-      - name: Wait before checkout retry
-        if: steps.checkout.outcome != 'success'
-        run: sleep 20
-
-      - name: Retry checkout repository
-        if: steps.checkout.outcome != 'success'
-        uses: actions/checkout@v7
-
-      - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
-
-      - name: Sync locked environment
-        run: uv sync --locked --no-dev
-
-      - name: Restore cached catalog snapshots
-        uses: actions/cache@v6
-        with:
-          path: ${{ runner.temp }}/internship-finder-state
-          key: catalog-state-${{ github.run_id }}
-          restore-keys: |
-            catalog-state-
-
-      - name: Refresh sources and export static site
-        env:
-          STATE_DIR: ${{ runner.temp }}/internship-finder-state
+      - name: Prepare empty 404 Pages artifact
         run: |
-          mkdir -p "$STATE_DIR"
-          chmod 700 "$STATE_DIR"
-          find "$STATE_DIR" -maxdepth 1 -type f -exec chmod 600 {} +
-          uv run --locked --no-dev internship-finder \
-            --data-dir "$STATE_DIR" \
-            --config ./sources.json \
-            export-static --refresh --output ./dist --repo "${{ github.repository }}"
+          mkdir -p ./dist
+          touch ./dist/.nojekyll
+          printf 'User-agent: *\nDisallow: /\n' > ./dist/robots.txt
+          printf '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="robots" content="noindex,nofollow"><title>404 Not Found</title></head><body><p>Not Found</p></body></html>\n' > ./dist/404.html
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v6
-
-      - name: Upload GitHub Pages artifact
+      - name: Upload empty Pages artifact
         uses: actions/upload-pages-artifact@v5
         with:
           path: ./dist
+          include-hidden-files: true
 
   deploy:
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - name: Deploy to GitHub Pages
+      - name: Deploy empty Pages artifact
         id: deployment
         uses: actions/deploy-pages@v5
