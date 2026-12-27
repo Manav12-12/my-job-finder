@@ -503,7 +503,13 @@ class Store:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.close()
 
-    def refresh(self, source: str, jobs: Iterable[Mapping[str, object]]) -> None:
+    def refresh(
+        self,
+        source: str,
+        jobs: Iterable[Mapping[str, object]],
+        *,
+        prune_stale: bool = False,
+    ) -> None:
         """Commit a successful snapshot, deduplicating reposts and preserving first-seen timestamps."""
         incoming_items: list[tuple[str, dict[str, object]]] = []
         for job in jobs:
@@ -534,6 +540,8 @@ class Store:
                 connection.execute("UPDATE job_sources SET stale = 1 WHERE source = ?", (source,))
 
                 if not incoming_items:
+                    if prune_stale:
+                        self._prune_stale_source_rows(connection, source)
                     return
 
                 existing_by_url, existing_by_fp, existing_by_apply = self._ensure_index(connection)
@@ -626,9 +634,32 @@ class Store:
                         """,
                         ((source, url) for url in sorted(active_urls)),
                     )
+                if prune_stale:
+                    self._prune_stale_source_rows(connection, source)
         except BaseException:
             self._invalidate_index()
             raise
+
+    def _prune_stale_source_rows(self, connection: sqlite3.Connection, source: str) -> None:
+        connection.execute(
+            """
+            DELETE FROM job_sources
+            WHERE source = ? AND stale = 1
+              AND url IN (
+                  SELECT url FROM jobs
+                  WHERE saved = 0 AND applied = 0 AND dismissed = 0
+              )
+            """,
+            (source,),
+        )
+        connection.execute(
+            """
+            DELETE FROM jobs
+            WHERE saved = 0 AND applied = 0 AND dismissed = 0
+              AND url NOT IN (SELECT DISTINCT url FROM job_sources)
+            """
+        )
+        self._invalidate_index()
 
     def jobs(self, *, include_dismissed: bool = False) -> list[dict]:
         """Return all known listings with provenance and aggregate freshness."""
@@ -736,6 +767,7 @@ class Store:
                        WHERE job_sources.source = sources.source AND stale = 0
                    ) END AS count
             FROM sources
+            WHERE status != 'retired'
             ORDER BY source
             """
         )
@@ -775,3 +807,53 @@ class Store:
                 """,
                 (source, message),
             )
+
+    def retire_sources(self, active_sources: Iterable[str]) -> int:
+        """Retire sources no longer in config while preserving saved and applied listings."""
+        active = set(active_sources)
+        with self._connection as connection:
+            rows = connection.execute("SELECT source, status FROM sources").fetchall()
+            retired = [row["source"] for row in rows if row["source"] not in active]
+            newly_retired = sum(
+                1 for row in rows if row["source"] not in active and row["status"] != "retired"
+            )
+            if not retired:
+                return 0
+            placeholders = ",".join("?" for _ in retired)
+            connection.execute(
+                f"UPDATE job_sources SET stale = 1 WHERE source IN ({placeholders})",
+                retired,
+            )
+            connection.execute(
+                f"""
+                DELETE FROM job_sources
+                WHERE source IN ({placeholders})
+                  AND url IN (SELECT url FROM jobs WHERE saved = 0 AND applied = 0)
+                """,
+                retired,
+            )
+            connection.execute(
+                """
+                DELETE FROM jobs
+                WHERE saved = 0 AND applied = 0
+                  AND url NOT IN (SELECT DISTINCT url FROM job_sources)
+                """
+            )
+            connection.execute(
+                f"""
+                DELETE FROM sources
+                WHERE source IN ({placeholders})
+                  AND source NOT IN (SELECT DISTINCT source FROM job_sources)
+                """,
+                retired,
+            )
+            connection.execute(
+                f"""
+                UPDATE sources
+                SET status = 'retired', error = NULL
+                WHERE source IN ({placeholders})
+                """,
+                retired,
+            )
+        self._invalidate_index()
+        return newly_retired

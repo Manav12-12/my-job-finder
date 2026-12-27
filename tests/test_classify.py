@@ -675,6 +675,8 @@ class SortingAndCursorTests(unittest.TestCase):
             SORT_OPTIONS,
             {
                 "random": "Random order",
+                "relevance": "Best match (search)",
+                "match": "Best resume match",
                 "newest": "Latest first",
                 "oldest": "Oldest first",
                 "source": "Source (A-Z)",

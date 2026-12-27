@@ -42,13 +42,19 @@ async function fetchPage(url) {
 
 const DEFAULT_SORT = "random";
 
-function buildFilterUrl(form) {
+function buildFilterUrl(form, { explicitSort = false } = {}) {
   const action = form.getAttribute("action") || window.location.pathname;
+  const formData = new FormData(form);
+  const queryText = String(formData.get("q") || "").trim();
   const params = new URLSearchParams();
-  for (const [key, value] of new FormData(form).entries()) {
-    if (!value) continue;
-    if (key === "sort" && value === DEFAULT_SORT) continue;
-    params.set(key, value);
+  for (const [key, value] of formData.entries()) {
+    const str = String(value || "").trim();
+    if (!str) continue;
+    if (key === "sort") {
+      if (!explicitSort && queryText && str === DEFAULT_SORT) continue;
+      if (str === DEFAULT_SORT && !queryText) continue;
+    }
+    params.set(key, str);
   }
   const query = params.toString();
   return query ? `${action}?${query}` : action;
@@ -219,10 +225,16 @@ function setNotice(message) {
 
 function syncFilterControls(form, params) {
   const searchInput = form.querySelector('input[name="q"]');
+  const hasQuery = Boolean((params.get("q") || "").trim());
   if (searchInput) searchInput.value = params.get("q") || "";
   for (const select of form.querySelectorAll("select[name]")) {
     const name = select.name;
-    const value = name === "sort" ? (params.get("sort") || DEFAULT_SORT) : (params.get(name) || "");
+    let value;
+    if (name === "sort") {
+      value = params.get("sort") || (hasQuery ? "relevance" : DEFAULT_SORT);
+    } else {
+      value = params.get(name) || "";
+    }
     select.value = value;
     if (select.value !== value) {
       select.value = name === "sort" ? DEFAULT_SORT : "";
@@ -434,8 +446,15 @@ async function loadListingsView(targetUrl, { pushState = false, syncForm = false
     if (!liveSection) return;
     liveSection.replaceWith(nextSection);
 
-    const resumeReturn = document.querySelector('#resume form[action="/resume"] input[name="return_to"]');
-    if (resumeReturn) resumeReturn.value = targetUrl;
+    const nextTabs = doc.querySelector("#track-tabs");
+    const liveTabs = document.querySelector("#track-tabs");
+    if (nextTabs && liveTabs) {
+      liveTabs.replaceWith(nextTabs);
+    }
+
+    for (const returnInput of document.querySelectorAll('#resume input[name="return_to"]')) {
+      returnInput.value = targetUrl;
+    }
 
     if (syncForm) {
       const filterForm = document.querySelector("form.filters");
@@ -494,6 +513,64 @@ async function handleListingAction(form, card, submitter) {
   }
 }
 
+async function refreshVisibleFitAndResumes() {
+  const currentUrl = new URL(window.location.href);
+  const activeSeed = document.querySelector("#listings-section")?.dataset.seed || "";
+  if (activeSeed && !currentUrl.searchParams.has("seed")) {
+    currentUrl.searchParams.set("seed", activeSeed);
+  }
+  const doc = await fetchPage(currentUrl.pathname + currentUrl.search);
+  const nextResume = doc.querySelector("#resume");
+  const liveResume = document.querySelector("#resume");
+  if (nextResume && liveResume) {
+    liveResume.replaceWith(nextResume);
+  }
+
+  const remaining = new Map();
+  for (const card of document.querySelectorAll("#listing-results .listing[data-url]")) {
+    remaining.set(card.dataset.url, card);
+  }
+
+  const applyFromDoc = (sourceDoc) => {
+    for (const fetchedCard of sourceDoc.querySelectorAll("#listing-results .listing[data-url]")) {
+      const currentCard = remaining.get(fetchedCard.dataset.url);
+      if (!currentCard) continue;
+      const newFit = findFitElement(fetchedCard);
+      const oldFit = findFitElement(currentCard);
+      if (newFit && oldFit) {
+        if (oldFit.tagName === "DETAILS" && oldFit.open && newFit.tagName === "DETAILS") {
+          newFit.open = true;
+        }
+        oldFit.replaceWith(newFit);
+      }
+      const newMatch = fetchedCard.querySelector(".tags .resume-match");
+      const oldMatch = currentCard.querySelector(".tags .resume-match");
+      if (newMatch && oldMatch) {
+        oldMatch.replaceWith(newMatch.cloneNode(true));
+      } else if (newMatch && !oldMatch) {
+        const trackTag = currentCard.querySelector(".tags .track");
+        if (trackTag) trackTag.after(newMatch.cloneNode(true));
+        else currentCard.querySelector(".tags")?.append(newMatch.cloneNode(true));
+      } else if (!newMatch && oldMatch) {
+        oldMatch.remove();
+      }
+      remaining.delete(fetchedCard.dataset.url);
+    }
+  };
+
+  applyFromDoc(doc);
+  let nextLink = doc.querySelector("#load-more");
+  let nextUrl = nextLink ? nextLink.getAttribute("href") : "";
+  let pagesFetched = 1;
+  while (remaining.size > 0 && nextUrl && pagesFetched < 10) {
+    const nextDoc = await fetchPage(nextUrl);
+    pagesFetched += 1;
+    applyFromDoc(nextDoc);
+    nextLink = nextDoc.querySelector("#load-more");
+    nextUrl = nextLink ? nextLink.getAttribute("href") : "";
+  }
+}
+
 async function handleResumeSubmit(form, submitter) {
   if (savingResume) return;
   const section = form.closest("#resume");
@@ -517,51 +594,116 @@ async function handleResumeSubmit(form, submitter) {
     const data = await response.json();
     if (!data.ok) throw new Error("Resume update rejected");
 
-    const remaining = new Map();
-    for (const card of document.querySelectorAll("#listing-results .listing[data-url]")) {
-      remaining.set(card.dataset.url, card);
-    }
-
-    const currentUrl = new URL(window.location.href);
-    const activeSeed = document.querySelector("#listings-section")?.dataset.seed || "";
-    if (activeSeed && !currentUrl.searchParams.has("seed")) {
-      currentUrl.searchParams.set("seed", activeSeed);
-    }
-    let nextUrl = currentUrl.pathname + currentUrl.search;
-    let pagesFetched = 0;
-    while (remaining.size > 0 && nextUrl && pagesFetched < 10) {
-      const doc = await fetchPage(nextUrl);
-      pagesFetched += 1;
-      for (const fetchedCard of doc.querySelectorAll("#listing-results .listing[data-url]")) {
-        const currentCard = remaining.get(fetchedCard.dataset.url);
-        if (!currentCard) continue;
-        const newFit = findFitElement(fetchedCard);
-        const oldFit = findFitElement(currentCard);
-        if (newFit && oldFit) {
-          if (oldFit.tagName === "DETAILS" && oldFit.open && newFit.tagName === "DETAILS") {
-            newFit.open = true;
-          }
-          oldFit.replaceWith(newFit);
-        }
-        remaining.delete(fetchedCard.dataset.url);
-      }
-      const nextLink = doc.querySelector("#load-more");
-      nextUrl = nextLink ? nextLink.getAttribute("href") : "";
-    }
+    await refreshVisibleFitAndResumes();
 
     const status = getStatus();
-    if (status) {
-      const resumeText = (form.querySelector('textarea[name="resume"]')?.value || "").trim();
-      status.textContent = resumeText
-        ? "Resume saved and fit details updated."
-        : "Resume cleared.";
-    }
+    const resumeText = (form.querySelector('textarea[name="resume"]')?.value || "").trim();
+    const msg = resumeText
+      ? "Resume saved and fit details updated."
+      : "Resume cleared.";
+    if (status) status.textContent = msg;
+    showToast(msg, "saved");
   } catch {
     const status = getStatus();
     if (status) status.textContent = "Could not save resume. Try again.";
+    showToast("Could not save resume. Try again.", "error");
   } finally {
-    if (section) section.removeAttribute("aria-busy");
-    if (button) button.removeAttribute("aria-disabled");
+    document.querySelector("#resume")?.removeAttribute("aria-busy");
+    if (button && button.isConnected) button.removeAttribute("aria-disabled");
+    savingResume = false;
+  }
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const comma = result.indexOf(",");
+      if (comma === -1) {
+        reject(new Error("Could not encode file"));
+        return;
+      }
+      resolve(result.slice(comma + 1));
+    };
+    reader.onerror = () => reject(new Error("Could not read file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function handleResumeFileUpload(input) {
+  const file = input.files?.[0];
+  const track = input.dataset.track || "";
+  if (!file || !track || savingResume) return;
+  const section = document.querySelector("#resume");
+  savingResume = true;
+  if (section) section.setAttribute("aria-busy", "true");
+  try {
+    const content_base64 = await fileToBase64(file);
+    const response = await fetch("/resume/upload", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        track,
+        filename: file.name,
+        content_base64,
+        return_to: window.location.pathname + window.location.search,
+      }),
+    });
+    const data = await response.json().catch(() => ({ ok: false, error: "Upload failed" }));
+    if (!response.ok || !data.ok) {
+      throw new Error(data.error || "Could not extract resume");
+    }
+    await refreshVisibleFitAndResumes();
+    const skillCount = Array.isArray(data.skills) ? data.skills.length : 0;
+    const msg = `Extracted ${file.name} (${skillCount} skills).`;
+    const status = getStatus();
+    if (status) status.textContent = msg;
+    showToast(msg, "saved");
+  } catch (err) {
+    const msg = err instanceof Error && err.message ? err.message : "Could not upload resume.";
+    const status = getStatus();
+    if (status) status.textContent = msg;
+    showToast(msg, "error");
+  } finally {
+    input.value = "";
+    document.querySelector("#resume")?.removeAttribute("aria-busy");
+    savingResume = false;
+  }
+}
+
+async function handleResumeSlotClear(form, submitter) {
+  if (savingResume) return;
+  const section = document.querySelector("#resume");
+  const button = submitter || form.querySelector("button");
+  const body = new URLSearchParams(new FormData(form));
+  savingResume = true;
+  if (section) section.setAttribute("aria-busy", "true");
+  if (button) button.setAttribute("aria-disabled", "true");
+  try {
+    const response = await fetch("/resume/upload", {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: body.toString(),
+    });
+    const data = await response.json().catch(() => ({ ok: false }));
+    if (!response.ok || !data.ok) throw new Error("Could not clear resume slot");
+    await refreshVisibleFitAndResumes();
+    const msg = "Resume track cleared.";
+    const status = getStatus();
+    if (status) status.textContent = msg;
+    showToast(msg, "neutral");
+  } catch {
+    showToast("Could not clear resume track.", "error");
+  } finally {
+    document.querySelector("#resume")?.removeAttribute("aria-busy");
+    if (button && button.isConnected) button.removeAttribute("aria-disabled");
     savingResume = false;
   }
 }
@@ -690,6 +832,12 @@ async function handleRefreshSubmit(form, submitter) {
     if (!data.ok) throw new Error("Refresh rejected");
 
     const doc = await fetchPage(window.location.pathname + window.location.search);
+    const nextTabs = doc.querySelector("#track-tabs");
+    const liveTabs = document.querySelector("#track-tabs");
+    if (nextTabs && liveTabs) {
+      liveTabs.replaceWith(nextTabs);
+    }
+
     const nextListings = doc.querySelector("#listings-section");
     const liveListings = document.querySelector("#listings-section");
     if (nextListings && liveListings) {
@@ -750,6 +898,13 @@ document.addEventListener("click", (event) => {
 
   if (!isPlainPrimaryClick(event)) return;
 
+  const trackTab = event.target.closest(".track-tabs a.track-tab");
+  if (trackTab) {
+    event.preventDefault();
+    loadListingsView(trackTab.getAttribute("href"), { pushState: true, syncForm: true });
+    return;
+  }
+
   const loadMore = event.target.closest("#load-more");
   if (loadMore) {
     event.preventDefault();
@@ -771,7 +926,7 @@ document.addEventListener("click", (event) => {
     if (filterForm) {
       syncFilterControls(filterForm, new URLSearchParams());
     }
-    loadListingsView(resetLink.getAttribute("href"), { pushState: true });
+    loadListingsView(resetLink.getAttribute("href"), { pushState: true, syncForm: true });
     return;
   }
 
@@ -804,10 +959,17 @@ document.addEventListener("auxclick", (event) => {
 
 document.addEventListener("change", (event) => {
   const target = event.target;
+  if (target instanceof HTMLInputElement && target.classList.contains("resume-file-input")) {
+    handleResumeFileUpload(target);
+    return;
+  }
   if (!(target instanceof HTMLSelectElement)) return;
   const form = target.closest("form.filters");
   if (!form) return;
-  loadListingsView(buildFilterUrl(form), { pushState: true });
+  loadListingsView(buildFilterUrl(form, { explicitSort: target.name === "sort" }), {
+    pushState: true,
+    syncForm: true,
+  });
 });
 
 document.addEventListener("submit", (event) => {
@@ -816,7 +978,10 @@ document.addEventListener("submit", (event) => {
 
   if (form.matches("form.filters")) {
     event.preventDefault();
-    loadListingsView(buildFilterUrl(form), { pushState: true });
+    loadListingsView(buildFilterUrl(form, { explicitSort: false }), {
+      pushState: true,
+      syncForm: true,
+    });
     return;
   }
 
@@ -833,6 +998,12 @@ document.addEventListener("submit", (event) => {
   if (actionPath === "/resume" && form.closest("#resume")) {
     event.preventDefault();
     handleResumeSubmit(form, event.submitter);
+    return;
+  }
+
+  if (actionPath === "/resume/upload" && form.closest("#resume")) {
+    event.preventDefault();
+    handleResumeSlotClear(form, event.submitter);
     return;
   }
 

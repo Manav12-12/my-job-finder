@@ -45,7 +45,7 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(jobs, [{
             "url": URL, "title": TITLE, "company": "Example",
             "description": "Build models.\nRequired: Python", "location": "Remote - Worldwide",
-            "eligibility": "worldwide", "employment": "internship", "category": "machine-learning",
+            "eligibility": "worldwide", "employment": "internship", "category": "ai-agents",
             "published_at": None,
         }])
         self.assertTrue(calls[0].args[0].full_url.endswith("/example/jobs?content=true"))
@@ -330,8 +330,8 @@ class SourcesTest(unittest.TestCase):
         entries = json.loads(config.read_text())["sources"]
         names = [source_name(entry) for entry in entries if entry.get("enabled") is not False]
         self.assertEqual(len(names), len(set(names)))
-        successful_source = "greenhouse:enterpret"
-        successful_url = "https://boards-api.greenhouse.io/v1/boards/enterpret/jobs?content=true"
+        successful_source = "greenhouse:cloudsek"
+        successful_url = "https://boards-api.greenhouse.io/v1/boards/cloudsek/jobs?content=true"
         snapshot = json.dumps({"jobs": [{
             "title": TITLE, "absolute_url": URL, "location": {"name": "Remote - India"},
         }]}).encode()
@@ -437,7 +437,7 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(jobs[0]["description"], "Build LLM evaluation tools.")
         self.assertEqual(jobs[0]["eligibility"], "worldwide")
         self.assertEqual(jobs[0]["employment"], "internship")
-        self.assertEqual(jobs[0]["category"], "machine-learning")
+        self.assertEqual(jobs[0]["category"], "llm-eval-rl")
         self.assertEqual(jobs[0]["published_at"], "2026-12-01T14:30:00Z")
         self.assertEqual(jobs[0]["apply_url"], "https://remoteok.com/l/ml-intern-1")
         self.assertEqual(jobs[0]["salary"], "$80,000 - $120,000/yr")
@@ -481,7 +481,7 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(
             [(j["title"], j["company"], j["category"], j["eligibility"], j["published_at"]) for j in jobs],
             [
-                ("GenAI Research Intern", "Nomad AI", "machine-learning", "worldwide", "2026-12-02T12:00:00Z"),
+                ("GenAI Research Intern", "Nomad AI", "ai-agents", "worldwide", "2026-12-02T12:00:00Z"),
                 ("DevSecOps Engineer", "Cloud Guard", "cybersecurity", "india", "2026-12-03T08:15:00Z"),
             ],
         )
@@ -663,75 +663,42 @@ class SourcesTest(unittest.TestCase):
         ]
         jobs, _ = self.fetch_rows("json", [rows], url=URL, authorized=True)
         matched = {j["url"]: j["category"] for j in jobs}
-        for suffix in ("/mlops", "/genai", "/gen-ai", "/aiml", "/safety", "/rs", "/re", "/sw", "/data"):
-            self.assertEqual(matched[URL + suffix], "machine-learning")
+        for suffix in ("/mlops", "/genai", "/gen-ai", "/aiml", "/rs", "/re", "/sw", "/data"):
+            self.assertEqual(matched[URL + suffix], "ai-agents")
+        self.assertEqual(matched[URL + "/safety"], "llm-eval-rl")
         for suffix in ("/devsecops", "/secops", "/defense", "/redteam", "/blueteam", "/detect", "/vuln", "/summer", "/grad"):
             self.assertEqual(matched[URL + suffix], "cybersecurity")
         self.assertNotIn(URL + "/mkt", matched)
         self.assertNotIn(URL + "/sales", matched)
 
-    def test_sources_registry_contains_24_verified_additions_and_unspecified_employment(self):
+    def test_sources_registry_contains_curated_feeds_and_internshala_cap(self):
         config = json.loads((Path(__file__).resolve().parents[1] / "sources.json").read_text())
-        self.assertIn("unspecified", config["filters"]["employment"])
-        for kind in ("internship", "apprenticeship", "part-time", "contract", "unspecified"):
+        for kind in ("full-time", "internship", "apprenticeship", "part-time", "contract", "unspecified"):
             self.assertIn(kind, config["filters"]["employment"])
+        self.assertEqual(
+            set(config["filters"]["categories"]),
+            {"ai-agents", "cybersecurity", "llm-eval-rl", "software"},
+        )
         enabled = [entry for entry in config["sources"] if entry.get("enabled") is not False]
         names = [source_name(entry) for entry in enabled]
         self.assertEqual(len(names), len(set(names)))
-        expected_additions = {
-            "simplify2026:SimplifyJobs Summer 2026",
-            "vanshb03_2027:vanshb03 Summer 2027",
+        for expected in (
+            "eightythousandhours:80,000 Hours",
+            "himalayas:Himalayas",
+            "internscan:InternScan",
+            "unstop:Unstop",
+            "internshala:Internshala",
+            "hackernews:hiring",
             "remoteok:RemoteOK",
             "workingnomads:Working Nomads",
-            "greenhouse:chainguard",
-            "greenhouse:tailscale",
-            "greenhouse:labelbox",
-            "greenhouse:snorkelai",
-            "greenhouse:bishopfox",
-            "ashby:cohere",
-            "ashby:perplexity",
-            "ashby:elevenlabs",
-            "ashby:modal",
-            "ashby:langchain",
-            "ashby:sierra",
-            "ashby:semgrep",
-            "ashby:socket",
-            "ashby:vanta",
-            "ashby:supabase",
-            "ashby:cognition",
-            "ashby:deepgram",
-            "ashby:writer",
-            "lever:spotify",
-            "smartrecruiters:BoschGroup",
-        }
-        self.assertEqual(len(expected_additions), 24)
-        self.assertTrue(expected_additions.issubset(set(names)))
-        self.assertIn("software", config["filters"]["categories"])
-        expected_new_sources = {
-            "freelancer:Freelancer",
-            "reddit:forhire",
-            "reddit:hiring",
-            "reddit:jobbit",
-            "reddit:remotejs",
-            "reddit:webdevjobs",
-            "reddit:RemoteJobs",
-            "reddit:internships",
-            "hackernews:hiring",
-            "hackernews:freelancer",
-            "mastodon:mastodon.social:hiring",
-            "mastodon:mastodon.social:remotejobs",
-            "mastodon:mastodon.social:freelance",
-            "lobsters:Lobsters",
-            "internshala:Internshala",
-            "jobspresso:Jobspresso",
-            "pythonorg:Python.org",
-            "arbeitnow:Arbeitnow",
             "weworkremotely:programming",
-            "simplify_newgrad:SimplifyJobs New Grad",
-        }
-        self.assertTrue(expected_new_sources.issubset(set(names)))
-        mastodon_sources = [name for name in names if name.startswith("mastodon:")]
-        self.assertGreaterEqual(len(mastodon_sources), 3)
+            "jobicy:anywhere",
+            "jobicy:india",
+        ):
+            self.assertIn(expected, names)
+        internshala = [entry for entry in enabled if entry.get("type") == "internshala"]
+        self.assertEqual(len(internshala), 1)
+        self.assertLessEqual(internshala[0]["max_listings"], 30)
 
     def test_freelancer_adapter_parses_software_projects_and_budgets(self):
         payload = {"status": "success", "result": {"projects": [
@@ -1039,7 +1006,7 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(by_url[URL + "/fe-intern"], "software")
         self.assertEqual(by_url[URL + "/law-web"], "software")
         self.assertEqual(by_url[URL + "/android-fr"], "software")
-        self.assertEqual(by_url[URL + "/ml-real"], "machine-learning")
+        self.assertEqual(by_url[URL + "/ml-real"], "ai-agents")
         self.assertEqual(by_url[URL + "/appsec-real"], "cybersecurity")
         self.assertNotIn(URL + "/ai-mkt", by_url)
         self.assertNotIn(URL + "/bio", by_url)
@@ -1077,7 +1044,7 @@ class SourcesTest(unittest.TestCase):
             [(j["title"], j["company"], j["category"], j["eligibility"], j["employment"], j["description"], j["published_at"])
              for j in jobs],
             [
-                ("Machine Learning Intern", "Acme", "machine-learning", "india", "internship", "Department: AI Research", "2026-12-10T08:00:00Z"),
+                ("Machine Learning Intern", "Acme", "ai-agents", "india", "internship", "Department: AI Research", "2026-12-10T08:00:00Z"),
                 ("Software Engineer Intern", "Acme", "software", "bengaluru-hybrid", "internship", "Department: Core Engineering", None),
             ],
         )
@@ -1116,7 +1083,7 @@ class SourcesTest(unittest.TestCase):
         self.assertEqual(calls[0].args[0].full_url, "https://nodesk.co/remote-jobs/index.xml")
         self.assertEqual(
             [(j["title"], j["company"], j["category"], j["eligibility"], j["published_at"]) for j in nodesk_jobs],
-            [("Machine Learning Intern", "NoDesk AI", "machine-learning", "worldwide", "2026-12-10T12:00:00Z")],
+            [("Machine Learning Intern", "NoDesk AI", "ai-agents", "worldwide", "2026-12-10T12:00:00Z")],
         )
 
         collider_rss = """<rss version="2.0"><channel><item>
@@ -1409,7 +1376,7 @@ class SourcesTest(unittest.TestCase):
         by_url = {j["url"]: j["category"] for j in jobs}
         self.assertEqual(by_url[URL + "/swe-about-ml"], "software")
         self.assertEqual(by_url[URL + "/swe-exposure"], "software")
-        self.assertEqual(by_url[URL + "/swe-real-ml"], "machine-learning")
+        self.assertEqual(by_url[URL + "/swe-real-ml"], "ai-agents")
 
     def test_hackernews_employment_ignores_prior_internship_mentions(self):
         hn_stories = {"hits": [{"objectID": "50900001", "title": "Ask HN: Who is hiring? (December 2026)"}]}

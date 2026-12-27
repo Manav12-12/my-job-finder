@@ -5,6 +5,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
+from functools import lru_cache
 
 
 EXPERIENCE_FILTER_OPTIONS = (
@@ -39,9 +40,28 @@ _POSTED_WINDOW_SECONDS = {
 }
 _MAX_FUTURE_SKEW_SECONDS = 3600
 
-SPECIALIZED_CATEGORIES = (
-    "machine-learning",
+TRACK_CATEGORIES = (
+    "ai-agents",
     "cybersecurity",
+    "llm-eval-rl",
+    "software",
+)
+RESUME_TRACK_CATEGORIES = (
+    "ai-agents",
+    "cybersecurity",
+    "llm-eval-rl",
+)
+WORK_MODE_FILTER_OPTIONS = (
+    "remote",
+    "hybrid",
+    "onsite",
+)
+
+SPECIALIZED_CATEGORIES = (
+    "ai-agents",
+    "cybersecurity",
+    "llm-eval-rl",
+    "machine-learning",
 )
 _SPECIALIZED_CATEGORY_SET = frozenset(SPECIALIZED_CATEGORIES)
 
@@ -49,6 +69,8 @@ DEFAULT_SORT = "random"
 
 SORT_OPTIONS = {
     "random": "Random order",
+    "relevance": "Best match (search)",
+    "match": "Best resume match",
     "newest": "Latest first",
     "oldest": "Oldest first",
     "source": "Source (A-Z)",
@@ -187,18 +209,104 @@ _NON_LISTING_BODY_RE = re.compile(
 )
 
 
+_TRACK_LLM_EVAL_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"rlvr|rlhf|post[\s-]?training|reward\s+model\w*|verifiable\s+rewards?|"
+    r"(?:ai|llm|model)\s+eval(?:uation)?s?|eval(?:uation)?s?\s+(?:engineer\w*|scientist|research\w*|lead|intern\w*)|"
+    r"benchmarks?\s+(?:engineer\w*|research\w*|design\w*|intern\w*)|"
+    r"(?:ai|llm|cybersecurity|security|agent)\s+benchmarks?|"
+    r"llm[\s-]?as[\s-]?a[\s-]?judge|automated\s+grad(?:er|ing)|trace\s+replay|"
+    r"alignment\s+(?:scientist|research\w*|engineer\w*|intern\w*)|"
+    r"(?:ai|frontier)\s+safety|autonomous\s+verification|"
+    r"(?:computer[\s-]?use|gui)\s+agents?|"
+    r"reinforcement\s+learning(?:\s+(?:engineer\w*|scientist|research\w*|intern\w*))?|"
+    r"red\s+team\w*\s+(?:attack\s+)?(?:research\w*|ai|llm|model)"
+    r")\b",
+    re.I,
+)
+_TRACK_LLM_EVAL_DESC_RE = re.compile(
+    r"\b(?:"
+    r"rlvr|verifiable\s+rewards?|llm[\s-]?as[\s-]?a[\s-]?judge|trace\s+replay|"
+    r"post[\s-]?training|rlhf|reward\s+model(?:ing|s)?|policy\s+gradients?|"
+    r"(?:build|design|develop|create|own|run)\w*\s+(?:[\w-]+\s+){0,3}(?:llm|ai|model|agent)\s+(?:eval(?:uation)?s?|benchmarks?)|"
+    r"evaluation\s+harness|automated\s+grad(?:er|ing)\s+(?:pipeline|system|suite|framework)|"
+    r"frontier\s+(?:ai\s+)?safety|ai\s+alignment\s+research|"
+    r"computer[\s-]?use\s+agents?"
+    r")\b",
+    re.I,
+)
+_TRACK_CYBER_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"cyber[\s-]*security|cyber[\s-]*defense|"
+    r"(?:application|cloud|information|product|offensive|defensive|network|hardware|ai|platform)\s+security|"
+    r"security\s+(?:engineer\w*|analyst|consultant|research\w*|architect|auditor|specialist|intern\w*|apprentice\w*|operations)|"
+    r"appsec|infosec|devsecops|secops|grc\b|governance,?\s+risk|"
+    r"compliance\s+(?:engineer\w*|automation|architect)|"
+    r"red[\s-]*team\w*|blue[\s-]*team\w*|detection\s+engineer\w*|vulnerability\s+research\w*|"
+    r"penetration\s+test\w*|pentest\w*|threat\s+(?:intelligence|research\w*|detection|hunting|advisor)|"
+    r"incident\s+response|soc\s+(?:analyst|engineer\w*|intern)|"
+    r"cryptograph\w*|key\s+management|hardware\s+security|hsm\b|op[\s-]?tee"
+    r")\b",
+    re.I,
+)
+_TRACK_AI_AGENTS_TITLE_RE = re.compile(
+    r"\b(?:"
+    r"ai|ml|ai/ml|mlops|gen[\s-]*ai|artificial\s+intelligence|machine\s+learning|deep\s+learning|"
+    r"applied\s+scientist|research\s+scientist\w*|research\s+engineer\w*|computer\s+vision|"
+    r"nlp|natural\s+language\s+processing|generative\s+ai|llms?|data\s+scien\w*|"
+    r"ai\s+agents?|agentic|multi[\s-]?agent|harness\s+engineering|model\s+context\s+protocol|\bmcp\b|"
+    r"rag\b|foundation\s+models?|model\s+training|robotics\s+research|inference\s+engineer\w*"
+    r")\b",
+    re.I,
+)
+
+
+def classify_track_text(title, description="", current_category="") -> str:
+    """Classify a listing into one of the 4 tracks: ai-agents, cybersecurity, llm-eval-rl, software."""
+    clean_title = _text(title)
+    clean_desc = _text(description)
+    current = _text(current_category).lower()
+
+    if clean_title and _TRACK_LLM_EVAL_TITLE_RE.search(clean_title):
+        return "llm-eval-rl"
+    if clean_title and _TRACK_CYBER_TITLE_RE.search(clean_title):
+        return "cybersecurity"
+    if current == "llm-eval-rl":
+        return "llm-eval-rl"
+    if current == "cybersecurity":
+        return "cybersecurity"
+    if clean_desc and (current in {"", "machine-learning", "ai-agents"} or _TRACK_AI_AGENTS_TITLE_RE.search(clean_title)):
+        if _TRACK_LLM_EVAL_DESC_RE.search(clean_desc):
+            return "llm-eval-rl"
+    if current in {"ai-agents", "machine-learning"}:
+        return "ai-agents"
+    if clean_title and _TRACK_AI_AGENTS_TITLE_RE.search(clean_title):
+        return "ai-agents"
+    if current == "software":
+        return "software"
+    return "software"
+
+
+def classify_track(job) -> str:
+    """Return the normalized track category for a catalog listing dict."""
+    if not isinstance(job, dict):
+        return "software"
+    return classify_track_text(
+        job.get("title", ""),
+        job.get("description", ""),
+        job.get("category", ""),
+    )
+
+
 def is_specialized_category(job) -> bool:
-    """Return whether a listing belongs to the AI/ML or cybersecurity tracks."""
+    """Return whether a listing belongs to one of the 3 specialized resume tracks."""
     if not isinstance(job, dict):
         return False
     return _text(job.get("category")).lower() in _SPECIALIZED_CATEGORY_SET
 
 
-def is_non_listing_text(title, description="", flair="") -> bool:
-    """Return whether title/flair/description indicate a job seeker, self-promo/portfolio ad, or non-listing thread."""
-    clean_title = _ZERO_WIDTH_RE.sub("", _text(title))
-    clean_flair = _ZERO_WIDTH_RE.sub("", _text(flair))
-    clean_desc = _ZERO_WIDTH_RE.sub("", _text(description))
+@lru_cache(maxsize=4096)
+def _is_non_listing_text_cached(clean_title: str, clean_desc: str, clean_flair: str) -> bool:
     if clean_flair and _NON_LISTING_TITLE_RE.search(clean_flair):
         return True
     if clean_title and (_NON_LISTING_TITLE_RE.search(clean_title) or _BARE_HIRING_TITLE_RE.search(clean_title)):
@@ -206,6 +314,14 @@ def is_non_listing_text(title, description="", flair="") -> bool:
     if clean_desc and _NON_LISTING_BODY_RE.search(clean_desc):
         return True
     return False
+
+
+def is_non_listing_text(title, description="", flair="") -> bool:
+    """Return whether title/flair/description indicate a job seeker, self-promo/portfolio ad, or non-listing thread."""
+    clean_title = _ZERO_WIDTH_RE.sub("", _text(title))
+    clean_flair = _ZERO_WIDTH_RE.sub("", _text(flair))
+    clean_desc = _ZERO_WIDTH_RE.sub("", _text(description))
+    return _is_non_listing_text_cached(clean_title, clean_desc, clean_flair)
 
 
 def is_non_listing_post(job) -> bool:
@@ -423,13 +539,8 @@ _LOW_QUALITY_FEE_AFTER_NEGATION_RE = re.compile(
 )
 
 
-def is_low_quality_listing(title, company="", description="", *, pay_status="") -> bool:
-    """Return whether a listing is low-quality spam, AI-training gig work, NGO filler, or fee-based."""
-    clean_title = _ZERO_WIDTH_RE.sub("", _text(title))
-    clean_company = _ZERO_WIDTH_RE.sub("", _text(company))
-    clean_desc = _ZERO_WIDTH_RE.sub("", _text(description))
-    clean_pay_status = _text(pay_status).lower()
-
+@lru_cache(maxsize=4096)
+def _is_low_quality_cached(clean_title: str, clean_company: str, clean_desc: str, clean_pay_status: str) -> bool:
     if clean_company:
         if _LOW_QUALITY_COMPANY_RE.search(clean_company):
             return True
@@ -474,6 +585,15 @@ def is_low_quality_listing(title, company="", description="", *, pay_status="") 
         return True
 
     return False
+
+
+def is_low_quality_listing(title, company="", description="", *, pay_status="") -> bool:
+    """Return whether a listing is low-quality spam, AI-training gig work, NGO filler, or fee-based."""
+    clean_title = _ZERO_WIDTH_RE.sub("", _text(title))
+    clean_company = _ZERO_WIDTH_RE.sub("", _text(company))
+    clean_desc = _ZERO_WIDTH_RE.sub("", _text(description))
+    clean_pay_status = _text(pay_status).lower()
+    return _is_low_quality_cached(clean_title, clean_company, clean_desc, clean_pay_status)
 
 
 def is_low_quality_post(job) -> bool:
@@ -552,9 +672,20 @@ _TITLE_EXPERT = re.compile(r"(?<!\bnon-)(?<!\bnon )\bexpert\b")
 _TITLE_WEAK_ENTRY = re.compile(r"\b(?:associate|graduate)\b")
 
 _REMOTE_ELIGIBILITIES = {"worldwide", "india"}
-_NON_REMOTE_ELIGIBILITIES = {"bengaluru-hybrid", "india-onsite"}
+_NON_REMOTE_ELIGIBILITIES = {"bengaluru-hybrid", "india-hybrid", "india-onsite"}
+_HYBRID_ELIGIBILITIES = {"bengaluru-hybrid", "india-hybrid"}
 _NON_REMOTE_LABEL_RE = re.compile(
     r"\b(?:hybrid|on[\s-]?site|in[\s-]?office|in[\s-]?person|non[\s-]?remote|not\s+remote)\b"
+)
+_HYBRID_SIGNAL_RE = re.compile(
+    r"\b(?:hybrid|days?\s+(?:per\s+week\s+)?(?:in|at)\s+(?:the\s+|our\s+)?office|in[\s-]?office\s+days)\b"
+)
+_ONSITE_SIGNAL_RE = re.compile(
+    r"\b(?:on[\s-]?site|in[\s-]?office|in[\s-]?person|non[\s-]?remote|not\s+(?:a\s+)?remote)\b"
+)
+_CONTRACTUAL_TITLE_RE = re.compile(
+    r"\b(?:contract(?:or|ual)?|freelance(?:r)?|fixed[\s-]?term|c2c|corp[\s-]?to[\s-]?corp|fractional|temp(?:orary)?|part[\s-]?time)\b",
+    re.I,
 )
 _NON_REMOTE_DESC_RE = re.compile(
     r"\b(?:hybrid\s+(?:role|position|work\s+model|work\s+arrangement|work\s+schedule|working\s+model|environment|schedule)|"
@@ -567,7 +698,7 @@ _NON_REMOTE_DESC_RE = re.compile(
     r"no\s+remote\s+work)\b"
 )
 _REMOTE_LOCATION_RE = re.compile(
-    r"\b(?:remote(?:ly)?|virtual|distributed|wfh|work\s+from\s+home|telecommut(?:e|ing))\b"
+    r"\b(?:remote(?:ly)?|virtual|distributed|wfh|work\s+from\s+home|home[\s-]?based|telecommut(?:e|ing))\b"
 )
 _REMOTE_TITLE_RE = re.compile(
     r"\b(?:remote(?:ly)?|wfh|work\s+from\s+home|telecommut(?:e|ing)|"
@@ -974,6 +1105,86 @@ def is_remote_listing(job) -> bool:
     return eligibility == "uncertain"
 
 
+def work_mode(job) -> str:
+    """Classify a listing's work arrangement into remote, hybrid, onsite, or unknown."""
+    if not isinstance(job, dict):
+        return "unknown"
+    eligibility = _text(job.get("eligibility")).lower()
+    if eligibility in _HYBRID_ELIGIBILITIES:
+        return "hybrid"
+    if eligibility == "india-onsite":
+        return "onsite"
+    if is_remote_listing(job):
+        return "remote"
+    location = _text(job.get("location")).lower()
+    workplace = _text(job.get("workplace")).lower()
+    title = _text(job.get("title")).lower()
+    description = _text(job.get("description")).lower()
+    labels = f"{location} {workplace} {title}"
+    if _HYBRID_SIGNAL_RE.search(labels) or _HYBRID_SIGNAL_RE.search(description):
+        return "hybrid"
+    if _ONSITE_SIGNAL_RE.search(labels) or _ONSITE_SIGNAL_RE.search(description) or location:
+        return "onsite"
+    return "unknown"
+
+
+def work_mode_label(job) -> str:
+    """Return a concise card badge label indicating remote vs non-remote status."""
+    if not isinstance(job, dict):
+        return ""
+    eligibility = _text(job.get("eligibility")).lower()
+    if eligibility == "worldwide":
+        return "Remote · Worldwide"
+    if eligibility == "india":
+        return "Remote · India"
+    if eligibility == "bengaluru-hybrid":
+        return "Hybrid · Bengaluru"
+    if eligibility == "india-hybrid":
+        return "Hybrid · India"
+    if eligibility == "india-onsite":
+        return "On-site · India"
+    mode = work_mode(job)
+    if mode == "remote":
+        return "Remote"
+    if mode == "hybrid":
+        return "Hybrid"
+    if mode == "onsite":
+        return "On-site"
+    return ""
+
+
+def matches_work_mode(job, selected) -> bool:
+    """Return whether a listing matches the chosen work-mode filter."""
+    if not selected:
+        return True
+    return work_mode(job) == selected
+
+
+def is_contractual_listing(job) -> bool:
+    """Return whether a listing is contractual, freelance, or part-time."""
+    if not isinstance(job, dict):
+        return False
+    employment = _text(job.get("employment")).lower()
+    if employment in {"contract", "part-time"}:
+        return True
+    if _text(job.get("project_budget")):
+        return True
+    title = _text(job.get("title"))
+    if title and _CONTRACTUAL_TITLE_RE.search(title):
+        return True
+    return False
+
+
+def contractual_label(job) -> str:
+    """Return a card badge label when a listing is contractual or part-time."""
+    if not is_contractual_listing(job):
+        return ""
+    employment = _text(job.get("employment")).lower()
+    if employment == "part-time":
+        return "Part-time"
+    return "Contract"
+
+
 def _normalize_currency(token):
     cleaned = token.strip().lower().rstrip(".")
     if cleaned in ("$", "us$", "usd"):
@@ -1350,6 +1561,14 @@ def _entry_key(job, sort_mode, publication_fn):
     tier_desc = 3 - tier_asc
     neg_micros = -micros if tier_asc < 3 else 0
 
+    if sort_mode == "relevance":
+        raw_score = job.get("_search_score", 0.0)
+        score_int = int(round(float(raw_score) * 1000)) if isinstance(raw_score, (int, float)) else 0
+        resume_int = int(job.get("_resume_score", 0) or 0)
+        return (-score_int, -resume_int, tier_asc, neg_micros, url)
+    if sort_mode == "match":
+        resume_int = int(job.get("_resume_score", 0) or 0)
+        return (-resume_int, tier_asc, neg_micros, url)
     if sort_mode == "newest":
         return (tier_desc, stamp, url)
     if sort_mode == "oldest":
@@ -1471,6 +1690,26 @@ def _validate_cursor(cursor, sort_mode):
             or not isinstance(cursor[0], str)
             or not _RANDOM_KEY_RE.fullmatch(cursor[0])
             or not isinstance(cursor[1], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode == "relevance":
+        if (
+            len(cursor) != 5
+            or not _is_strict_int(cursor[0])
+            or cursor[0] > 0
+            or not _is_strict_int(cursor[1])
+            or cursor[1] > 0
+            or not _is_valid_asc_freshness(cursor[2], cursor[3])
+            or not isinstance(cursor[4], str)
+        ):
+            raise ValueError("Invalid listing cursor")
+    elif sort_mode == "match":
+        if (
+            len(cursor) != 4
+            or not _is_strict_int(cursor[0])
+            or cursor[0] > 0
+            or not _is_valid_asc_freshness(cursor[1], cursor[2])
+            or not isinstance(cursor[3], str)
         ):
             raise ValueError("Invalid listing cursor")
     elif sort_mode == "newest":

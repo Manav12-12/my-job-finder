@@ -71,6 +71,7 @@ INTERNSHALA_DEFAULT_CATEGORIES = (
 FREELANCER_DEFAULT_JOBS = (3, 9, 13, 31, 69, 95, 116, 500, 613, 759, 1031, 1087, 1977, 2164, 2376)
 PUBLIC_FEEDS = {
     **GITHUB_INTERNSHIP_FEEDS,
+    "eightythousandhours": "https://W6KM1UDIB3-dsn.algolia.net/1/indexes/jobs_prod/query",
     "remotive": "https://remotive.com/api/remote-jobs",
     "jobicy": "https://jobicy.com/api/v2/remote-jobs?count=100",
     "himalayas": "https://himalayas.app/jobs/api/search",
@@ -94,6 +95,12 @@ PUBLIC_FEEDS = {
     "nodesk": "https://nodesk.co/remote-jobs/index.xml",
     "cybersecurityjobsite": "https://www.cybersecurityjobsite.com/jobsrss/",
 }
+_80K_ALGOLIA_HEADERS = {
+    "X-Algolia-Application-Id": "W6KM1UDIB3",
+    "X-Algolia-API-Key": "d1d7f2c8696e7b36837d5ed337c4a319",
+    "Content-Type": "application/json",
+}
+_80K_EXCLUDED_ROLE_TYPES = frozenset({"course", "funding", "volunteering", "prize"})
 RSS_PROVIDERS = {
     "rss", "weworkremotely", "jobspresso", "pythonorg",
     "jobscollider", "fossjobs", "nodesk", "cybersecurityjobsite",
@@ -126,15 +133,30 @@ PUBLICATION_FIELDS = {
     "lobsters": "created_at",
 }
 ROLE_PATTERNS = {
-    "cybersecurity": r"\b(?:cyber[\s-]*security|cyber[\s-]*defense|(?:application|cloud|information|product|offensive) security|"
-                     r"security (?:engineer\w*|analyst|consultant|research\w*|intern\w*|apprentice\w*)|appsec|infosec|"
-                     r"devsecops|secops|red[\s-]*team\w*|blue[\s-]*team\w*|detection engineer\w*|vulnerability research\w*|"
-                     r"penetration test\w*|threat (?:intelligence|research\w*|detection|advisor)|incident response|"
-                     r"soc (?:analyst|intern))\b",
-    "machine-learning": r"\b(?:ai|ml|ai/ml|mlops|gen[\s-]*ai|ai safety|artificial intelligence|machine learning|deep learning|"
-                        r"applied scientist|research scientist\w*|research engineer\w*|computer vision|nlp|natural language processing|"
-                        r"generative ai|llms?|data scien\w*|ai agents?|agentic|foundation models?|"
-                        r"model (?:evaluation|training)|reinforcement learning|robotics research)\b",
+    "llm-eval-rl": r"\b(?:rlvr|rlhf|post[\s-]?training|reward\s+model\w*|verifiable\s+rewards?|"
+                   r"(?:ai|llm|model)\s+eval(?:uation)?s?|eval(?:uation)?s?\s+(?:engineer\w*|scientist|research\w*|lead|intern\w*)|"
+                   r"benchmarks?\s+(?:engineer\w*|research\w*|design\w*|intern\w*)|"
+                   r"(?:ai|llm|cybersecurity|security|agent)\s+benchmarks?|"
+                   r"llm[\s-]?as[\s-]?a[\s-]?judge|automated\s+grad(?:er|ing)|trace\s+replay|"
+                   r"alignment\s+(?:scientist|research\w*|engineer\w*|intern\w*)|"
+                   r"(?:ai|frontier)\s+safety|autonomous\s+verification|"
+                   r"(?:computer[\s-]?use|gui)\s+agents?|"
+                   r"reinforcement\s+learning(?:\s+(?:engineer\w*|scientist|research\w*|intern\w*))?|"
+                   r"red\s+team\w*\s+(?:attack\s+)?(?:research\w*|ai|llm|model))\b",
+    "cybersecurity": r"\b(?:cyber[\s-]*security|cyber[\s-]*defense|"
+                     r"(?:application|cloud|information|product|offensive|defensive|network|hardware|ai|platform)\s+security|"
+                     r"security\s+(?:engineer\w*|analyst|consultant|research\w*|architect|auditor|specialist|intern\w*|apprentice\w*|operations)|"
+                     r"appsec|infosec|devsecops|secops|grc\b|governance,?\s+risk|"
+                     r"compliance\s+(?:engineer\w*|automation|architect)|"
+                     r"red[\s-]*team\w*|blue[\s-]*team\w*|detection\s+engineer\w*|vulnerability\s+research\w*|"
+                     r"penetration\s+test\w*|pentest\w*|threat\s+(?:intelligence|research\w*|detection|hunting|advisor)|"
+                     r"incident\s+response|soc\s+(?:analyst|engineer\w*|intern)|"
+                     r"cryptograph\w*|key\s+management|hardware\s+security|hsm\b|op[\s-]?tee)\b",
+    "ai-agents": r"\b(?:ai|ml|ai/ml|mlops|gen[\s-]*ai|artificial\s+intelligence|machine\s+learning|deep\s+learning|"
+                 r"applied\s+scientist|research\s+scientist\w*|research\s+engineer\w*|computer\s+vision|nlp|natural\s+language\s+processing|"
+                 r"generative\s+ai|llms?|data\s+scien\w*|ai\s+agents?|agentic|multi[\s-]?agent|"
+                 r"harness\s+engineering|model\s+context\s+protocol|\bmcp\b|rag\b|foundation\s+models?|"
+                 r"model\s+training|robotics\s+research|inference\s+engineer\w*)\b",
     "software": r"\b(?:software (?:engineer\w*|develop\w*|architect\w*|intern\w*|apprentice\w*|consult\w*)|"
                 r"full[\s-]*stack|front[\s-]*end|back[\s-]*end|"
                 r"(?:web|mobile|app|ios|android|game|api|plugin|bot|wordpress|shopify|freelance|python|"
@@ -246,7 +268,7 @@ WORLD = (
 )
 INDIA = r"\b(?:india|bengaluru|bangalore|hyderabad|pune|mumbai|delhi|gurugram|gurgaon|chennai|noida|kolkata|ahmedabad|kochi)\b"
 BENGALURU = r"\b(?:bengaluru|bangalore)\b"
-MODE = r"\b(?:remote|virtual|distributed|hybrid|on[\s-]?site|in[\s-]?office)\b"
+MODE = r"\b(?:remote|virtual|distributed|home[\s-]?based|hybrid|on[\s-]?site|in[\s-]?office)\b"
 PHYSICAL = r"\b(?:on[\s-]?site|in[\s-]?office)\b"
 RESTRICTION = (
     r"\b(?:must (?:currently )?(?:be |live |reside |work |have (?:work )?authorization )"
@@ -270,28 +292,40 @@ _EXPLICIT_SOFTWARE_TITLE_RE = re.compile(
     re.I,
 )
 _DESC_SPECIALIZED_RE = {
-    "cybersecurity": re.compile(
-        r"\b(?:(?:application|cloud|information|product|offensive|network)\s+security|"
-        r"security\s+(?:engineer\w*|analyst|consultant|research\w*|intern\w*|apprentice\w*|operations)|"
-        r"cyber[\s-]*security\s+(?:intern\w*|engineer\w*|analyst|research\w*|operations|specialist|consultant|role|position|team)|"
-        r"appsec|infosec|devsecops|secops|red[\s-]*team\w*|blue[\s-]*team\w*|"
-        r"detection\s+engineer\w*|vulnerability\s+research\w*|penetration\s+test\w*|"
-        r"threat\s+(?:intelligence|research\w*|detection|hunting)|incident\s+response|"
-        r"malware\s+analysis|soc\s+(?:analyst|intern))\b",
+    "llm-eval-rl": re.compile(
+        r"\b(?:"
+        r"rlvr|verifiable\s+rewards?|llm[\s-]?as[\s-]?a[\s-]?judge|trace\s+replay|"
+        r"post[\s-]?training|rlhf|reward\s+model(?:ing|s)?|policy\s+gradients?|"
+        r"(?:build|design|develop|create|own|run)\w*\s+(?:[\w-]+\s+){0,3}(?:llm|ai|model|agent)\s+(?:eval(?:uation)?s?|benchmarks?)|"
+        r"evaluation\s+harness|automated\s+grad(?:er|ing)\s+(?:pipeline|system|suite|framework)|"
+        r"frontier\s+(?:ai\s+)?safety|ai\s+alignment\s+research|"
+        r"computer[\s-]?use\s+agents?"
+        r")\b",
         re.I,
     ),
-    "machine-learning": re.compile(
+    "cybersecurity": re.compile(
+        r"\b(?:(?:application|cloud|information|product|offensive|defensive|network|hardware)\s+security|"
+        r"security\s+(?:engineer\w*|analyst|consultant|research\w*|architect|auditor|intern\w*|apprentice\w*|operations)|"
+        r"cyber[\s-]*security\s+(?:intern\w*|engineer\w*|analyst|research\w*|operations|specialist|consultant|role|position|team)|"
+        r"appsec|infosec|devsecops|secops|grc\b|oscal\b|opa\s+rego|nist\s+(?:sp\s+)?800[\s-]?53|"
+        r"red[\s-]*team\w*|blue[\s-]*team\w*|"
+        r"detection\s+engineer\w*|vulnerability\s+research\w*|penetration\s+test\w*|"
+        r"threat\s+(?:intelligence|research\w*|detection|hunting)|incident\s+response|"
+        r"malware\s+analysis|soc\s+(?:analyst|intern)|hardware\s+security\s+module)\b",
+        re.I,
+    ),
+    "ai-agents": re.compile(
         r"\b(?:"
         r"(?:build|develop|design|train|fine[\s-]?tun\w*|deploy|optimize|implement|research|work\s+on|assist\s+with|support|evaluate|create)(?:ing)?\s+"
         r"(?:[\w-]+\s+){0,3}"
         r"(?:machine\s+learning|deep\s+learning|computer\s+vision|natural\s+language\s+processing|"
-        r"reinforcement\s+learning|neural\s+networks?|foundation\s+models?|llms?|ai\s+agents?|ml\s+models?|ai\s+models?|ml\s+pipelines?|ai\s+pipelines?)|"
-        r"(?:machine\s+learning|deep\s+learning|computer\s+vision|nlp|natural\s+language\s+processing|reinforcement\s+learning)\s+"
+        r"neural\s+networks?|foundation\s+models?|llms?|ai\s+agents?|multi[\s-]?agent|ml\s+models?|ai\s+models?|ml\s+pipelines?|ai\s+pipelines?)|"
+        r"(?:machine\s+learning|deep\s+learning|computer\s+vision|nlp|natural\s+language\s+processing)\s+"
         r"(?:intern\w*|engineer\w*|scientist|research\w*|models?|pipelines?|inference|datasets?|algorithms?|systems?|role|position|team)|"
-        r"mlops|"
-        r"model\s+(?:evaluation|training)|"
+        r"mlops|model\s+context\s+protocol|harness\s+engineering|"
+        r"model\s+training|"
         r"fine[\s-]?tun(?:e|ing)\s+(?:llms?|models?)|"
-        r"llm\s+(?:evaluation|training|inference|fine[\s-]?tuning)|"
+        r"llm\s+(?:training|inference|fine[\s-]?tuning)|"
         r"(?:ai|ml)\s+(?:research|engineer\w*|scientist|models?|pipelines?|inference)|"
         r"data\s+scien(?:ce|tist)\s+(?:intern|role|position|models?|pipelines?))\b",
         re.I,
@@ -331,8 +365,9 @@ _GEO_RESTRICTION_CLAUSE_RE = re.compile(
 )
 _TITLE_REMOTE_REGION_RE = re.compile(
     r"(?:"
-    r"\bremote\s*[-,:/(]\s*(?:the\s+)?(?:u\.s\.a?\.?|usa?|united\s+states|u\.k\.?|uk|united\s+kingdom|canada|eu|europe|emea|latam)(?!\w)|"
-    r"\b(?:u\.s\.a?\.?|usa?|u\.k\.?|uk|canada|eu|europe|emea|latam)\s+remote\b"
+    r"\bremote\s*[-,:/(]\s*(?:the\s+)?(?:u\.s\.a?\.?|usa?|united\s+states|u\.k\.?|uk|united\s+kingdom|canada|eu|europe|emea|latam|australia)(?!\w)|"
+    r"\b(?:u\.s\.a?\.?|usa?|u\.k\.?|uk|canada|eu|europe|emea|latam|australia)\s+remote\b|"
+    r"(?:[-\u2013\u2014,|/(]\s*)(?:u\.s\.a?\.?|usa?|united\s+states|u\.k\.?|uk|united\s+kingdom|canada|eu|europe|emea|latam|australia|germany|france|spain|ireland|netherlands|poland|brazil|mexico)\s*\)?\s*$"
     r")",
     re.I,
 )
@@ -371,7 +406,8 @@ _NON_WORD_RE = re.compile(r"[\W_]+")
 _OFFICE_DAYS_RE = re.compile(r"\b(?:in-office days|days? (?:per week )?(?:in|at) (?:the |our )?office)\b")
 _HYBRID_LABEL_RE = re.compile(r"\bhybrid\b")
 _HYBRID_DESC_RE = re.compile(r"\bhybrid (?:role|position|work model|work arrangement|work schedule|working model)\b")
-_REMOTE_LABEL_RE = re.compile(r"\b(?:remote|virtual|distributed)\b")
+_REMOTE_LABEL_RE = re.compile(r"\b(?:remote|virtual|distributed|home[\s-]?based)\b")
+_MULTI_REGION_GLOBAL_RE = re.compile(r"\bapac\b.*\b(?:emea|latam|usa|americas|europe)\b|\b(?:emea|latam|usa|americas|europe)\b.*\bapac\b", re.I)
 _REMOTE_DESC_RE = re.compile(
     r"\b(?:work (?:fully )?remotely|(?:fully remote|remote-first) (?:role|position|team)|"
     r"(?:remote work|remote role|remote position) (?:from|in|within))\b"
@@ -519,14 +555,17 @@ def _host_semaphore(url):
         return sem
 
 
-def _read(url, timeout, max_bytes, *, user_agent=None):
+def _read(url, timeout, max_bytes, *, user_agent=None, data=None, headers=None):
     if not _http_url(url):
         raise ValueError(f"Invalid HTTP(S) feed URL: {url!r}")
-    request = Request(url, headers={
+    req_headers = {
         "User-Agent": user_agent or "InternshipFinder/2.0 (Mozilla/5.0 compatible)",
         "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/html, */*",
         "Accept-Encoding": "gzip, deflate",
-    })
+    }
+    if headers:
+        req_headers.update(headers)
+    request = Request(url, data=data, headers=req_headers)
     sem = _host_semaphore(url)
     for attempt in range(3):
         if sem is not None:
@@ -735,6 +774,7 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
             params = {}
             industry = _text(source.get("industry"))
             tag = _text(source.get("tag"))
+            geo = _text(source.get("geo"))
             if industry:
                 if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", industry):
                     raise ValueError(f"Invalid Jobicy industry: {industry!r}")
@@ -743,6 +783,10 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
                 if not re.fullmatch(r"[A-Za-z0-9_.+-]{1,64}", tag):
                     raise ValueError(f"Invalid Jobicy tag: {tag!r}")
                 params["tag"] = tag
+            if geo:
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", geo):
+                    raise ValueError(f"Invalid Jobicy geo: {geo!r}")
+                params["geo"] = geo
             if params:
                 url = f"{url}&{urlencode(params)}"
     else:
@@ -752,6 +796,27 @@ def _rows(source, provider, timeout, max_bytes, page_size, max_pages):
         url = ENDPOINTS[provider].format(board=quote(board, safe=""))
         if provider == "lever" and source.get("region") == "eu":
             url = url.replace("api.lever.co", "api.eu.lever.co", 1)
+
+    if provider == "eightythousandhours":
+        pages = _bounded_int(source, "max_pages", min(3, max_pages), max_pages)
+        facet_filters = [["tags_location_80k:Remote, Global", "tags_country:India"]]
+        for page in range(pages):
+            payload_body = json.dumps({
+                "hitsPerPage": 200,
+                "page": page,
+                "facetFilters": facet_filters,
+            }).encode("utf-8")
+            resp = _object(json.loads(_read(url, timeout, max_bytes, data=payload_body, headers=_80K_ALGOLIA_HEADERS)))
+            hits = resp.get("hits")
+            if not isinstance(hits, list):
+                raise ValueError("Expected a list of 80,000 Hours postings")
+            for hit in hits:
+                if isinstance(hit, dict):
+                    yield hit
+            nb_pages = resp.get("nbPages")
+            if not hits or (type(nb_pages) is int and page + 1 >= nb_pages):
+                break
+        return
 
     if provider == "lever":
         lever_pages = _bounded_int(source, "max_pages", min(6, max_pages), max_pages)
@@ -1176,6 +1241,19 @@ def _published_at(row, provider):
         return _epoch_to_iso(row.get("created_utc"))
     if provider == "arbeitnow":
         return _epoch_to_iso(row.get("created_at"))
+    if provider == "eightythousandhours":
+        posted = row.get("posted_at")
+        if type(posted) in (int, float):
+            return _epoch_to_iso(posted)
+        if isinstance(posted, str):
+            try:
+                parsed = datetime.fromisoformat(posted.replace("Z", "+00:00"))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            except (ValueError, OverflowError):
+                return None
+        return None
     if provider == "internshala":
         return _parse_internshala_published_at(row)
     if provider == "unstop":
@@ -1759,6 +1837,52 @@ def _provider_fields(row, provider, source=None):
             "company": company.strip() if sep else (_text(row.get("company")) or "CyberSecurityJobsite employer"),
             "location": _text(row.get("location")),
         }
+    if provider == "eightythousandhours":
+        role_types = [_text(rt) for rt in _array(row.get("tags_role_type")) if _text(rt)]
+        if any(rt.lower() in _80K_EXCLUDED_ROLE_TYPES for rt in role_types):
+            return {}
+        locs_80k = [_text(loc) for loc in _array(row.get("tags_location_80k")) if _text(loc)]
+        countries = [_text(c) for c in _array(row.get("tags_country")) if _text(c)]
+        loc_types = [_text(lt).lower() for lt in _array(row.get("tags_location_type")) if _text(lt)]
+        is_global_remote = any(loc.lower() in {"remote, global", "global"} for loc in locs_80k)
+        is_india = any(c.lower() == "india" for c in countries)
+        is_remote = is_global_remote or "remote" in loc_types
+        if is_global_remote:
+            eligibility = "worldwide"
+            location = "Worldwide remote"
+        elif is_india and is_remote:
+            eligibility = "india"
+            location = "Remote - India"
+        elif is_india:
+            eligibility = "india-onsite"
+            location = "; ".join(locs_80k) or "India"
+        else:
+            return {}
+        url = _text(row.get("url_external"))
+        if not url and row.get("post_pk"):
+            url = f"https://jobs.80000hours.org/jobs/{row['post_pk']}"
+        description = _text(row.get("description")) or _text(row.get("description_short"))
+        skills = [_text(s) for s in _array(row.get("tags_skill")) if _text(s)]
+        areas = [_text(a) for a in _array(row.get("tags_area")) if _text(a)]
+        if skills or areas:
+            extra_meta = []
+            if areas:
+                extra_meta.append("Areas: " + ", ".join(areas))
+            if skills:
+                extra_meta.append("Skills: " + ", ".join(skills))
+            description = "\n".join(filter(None, (description, *extra_meta)))
+        fields = {
+            "title": row.get("title"),
+            "company": row.get("company_name") or "80,000 Hours employer",
+            "url": url,
+            "description": description,
+            "location": location,
+            "workplace": "remote" if is_remote else "",
+            "eligibility": eligibility,
+            "employment": " ".join(role_types),
+            "salary": _text(row.get("salary")),
+        }
+        return fields
     if provider == "fossjobs":
         raw_title = _text(row.get("title"))
         employment = _text(row.get("type"))
@@ -1840,6 +1964,10 @@ def _eligibility(location, workplace, title, description, explicit, country):
             office_days and _BENGALURU_RE.search(description[office_days.start():office_days.end() + 60])
         ):
             return "bengaluru-hybrid"
+        if _INDIA_RE.search(location) or explicit == "india-hybrid" or country.upper() == "IN" or (
+            office_days and _INDIA_RE.search(description[office_days.start():office_days.end() + 60])
+        ):
+            return "india-hybrid"
         return "restricted" if location else "uncertain"
     if _PHYSICAL_RE.search(labels):
         return "india-onsite" if (_INDIA_RE.search(location) or country.upper() == "IN") else "restricted"
@@ -1853,7 +1981,7 @@ def _eligibility(location, workplace, title, description, explicit, country):
 
     region = _NON_WORD_RE.sub(" ", _MODE_RE.sub("", location)).strip()
     worldwide_label = _WORLDWIDE_LABEL_RE.fullmatch(region)
-    if remote and _AMBIGUOUS_REMOTE_REGION_RE.fullmatch(region):
+    if remote and (_AMBIGUOUS_REMOTE_REGION_RE.fullmatch(region) or _MULTI_REGION_GLOBAL_RE.search(region)):
         return "uncertain"
     if region and not worldwide_label and not _LOCATION_PLACEHOLDER_RE.fullmatch(region):
         return "restricted"
@@ -1861,13 +1989,13 @@ def _eligibility(location, workplace, title, description, explicit, country):
         return "worldwide"
     if country:
         return "india" if country.upper() == "IN" and remote else "restricted"
-    if explicit == "bengaluru-hybrid":
+    if explicit in {"bengaluru-hybrid", "india-hybrid"}:
         return explicit
     return "uncertain" if remote or explicit == "uncertain" else "restricted"
 
 
 def _has_desc_ml_signal(clean_desc):
-    for match in _DESC_SPECIALIZED_RE["machine-learning"].finditer(clean_desc):
+    for match in _DESC_SPECIALIZED_RE["ai-agents"].finditer(clean_desc):
         before = clean_desc[max(0, match.start() - 120):match.start()]
         after = clean_desc[match.end():min(len(clean_desc), match.end() + 60)]
         for sep in ("\n", ".", ";"):
@@ -1914,10 +2042,11 @@ def _detect_employment(title, employment_text, description, provider):
 def _classify_category(title, description, provider):
     if NON_TECH_TITLE.search(title):
         return ""
-    # Check explicit AI/ML and cybersecurity titles first so role taxonomy stays sharp.
-    specialized = ("cybersecurity", "machine-learning")
-    for name in specialized:
+    # Check specialized tracks in priority order so role taxonomy stays sharp.
+    for name in ("llm-eval-rl", "cybersecurity", "ai-agents"):
         if _ROLE_RE[name].search(title):
+            if name == "ai-agents" and description and _DESC_SPECIALIZED_RE["llm-eval-rl"].search(_URL_RE.sub(" ", description)):
+                return "llm-eval-rl"
             return name
     allow_desc_specialized = (
         (GENERIC_INTERN_TITLE.search(title) or provider in SOCIAL_AND_FREELANCE_PROVIDERS)
@@ -1925,10 +2054,12 @@ def _classify_category(title, description, provider):
     )
     if allow_desc_specialized and description:
         clean_desc = _URL_RE.sub(" ", description)
+        if _DESC_SPECIALIZED_RE["llm-eval-rl"].search(clean_desc):
+            return "llm-eval-rl"
         if _DESC_SPECIALIZED_RE["cybersecurity"].search(clean_desc):
             return "cybersecurity"
         if _has_desc_ml_signal(clean_desc):
-            return "machine-learning"
+            return "ai-agents"
     software_evidence = (
         f"{title} {description}"
         if (provider in SOCIAL_AND_FREELANCE_PROVIDERS or provider == "internshala" or GENERIC_INTERN_TITLE.search(title))
@@ -1939,7 +2070,7 @@ def _classify_category(title, description, provider):
     return ""
 
 
-def _normalize(row, source, provider):
+def _normalize(row, source, provider, *, allow_ats_software_fulltime=False):
     if not isinstance(row, dict) or (provider == "ashby" and row.get("isListed") is False):
         return None
     if provider in GITHUB_INTERNSHIP_FEEDS and (
@@ -1962,6 +2093,7 @@ def _normalize(row, source, provider):
     # Fast title/employment/company pre-filters BEFORE expensive HTML parsing (_plain).
     if NON_TECH_TITLE.search(title):
         return None
+    allow_sw_ft = allow_ats_software_fulltime or bool(source.get("include_software_fulltime"))
     needs_desc_for_category = (
         provider in SOCIAL_AND_FREELANCE_PROVIDERS
         or provider == "internshala"
@@ -1972,7 +2104,7 @@ def _normalize(row, source, provider):
         quick_cat = _classify_category(title, "", provider)
         if not quick_cat:
             return None
-        if provider in ATS_PROVIDERS and quick_cat == "software" and not source.get("include_software_fulltime"):
+        if provider in ATS_PROVIDERS and quick_cat == "software" and not allow_sw_ft:
             quick_emp = _detect_employment(title, employment_text, "", provider)
             if quick_emp not in {"internship", "apprenticeship", "part-time", "contract"}:
                 return None
@@ -2003,7 +2135,7 @@ def _normalize(row, source, provider):
     employment = _detect_employment(title, employment_text, description, provider)
     if provider in ATS_PROVIDERS and category == "software" and employment not in {
         "internship", "apprenticeship", "part-time", "contract"
-    } and not source.get("include_software_fulltime"):
+    } and not allow_sw_ft:
         return None
     locations = [_location(fields.get("location")), *map(_location, _array(fields.get("locations")))]
     raw_location = "; ".join(dict.fromkeys(filter(None, locations)))
@@ -2033,6 +2165,17 @@ def _normalize(row, source, provider):
         experience = _text(fields.get("experience"))
         if experience:
             job["experience"] = experience
+    if provider == "eightythousandhours" and row.get("closes_at"):
+        closes = row.get("closes_at")
+        expires = None
+        if type(closes) in (int, float) and closes > 0:
+            expires = float(closes)
+        elif isinstance(closes, str):
+            expires = _parse_iso_timestamp(closes)
+        if expires is not None:
+            if expires <= time():
+                return None
+            job["expires_at"] = expires
     if provider == "unstop":
         if not fields["workplace"]:
             return None
@@ -2076,6 +2219,43 @@ def _normalize(row, source, provider):
     return job
 
 
+def _cap_source_listings(jobs: list[dict], limit: int) -> list[dict]:
+    """Select up to `limit` highest-quality, newest, track-balanced listings from a source."""
+    if len(jobs) <= limit:
+        return jobs
+    buckets: dict[str, list[dict]] = {}
+    for job in jobs:
+        buckets.setdefault(str(job.get("category") or "software"), []).append(job)
+
+    def _quality_key(item: dict):
+        p = pay_info(item)
+        pay_rank = 0 if (p["status"] == "paid" and p["amount"]) else (1 if p["status"] == "paid" else (2 if p["status"] == "unspecified" else 3))
+        pay_amt = -(p["amount"] or 0)
+        ts = _parse_iso_timestamp(item.get("published_at")) or _parse_iso_timestamp(item.get("source_updated_at")) or 0.0
+        return (pay_rank, -ts, pay_amt, str(item.get("url") or ""))
+
+    for bucket in buckets.values():
+        bucket.sort(key=_quality_key)
+
+    track_order = ("llm-eval-rl", "cybersecurity", "ai-agents", "software")
+    ordered_keys = [k for k in track_order if k in buckets] + [k for k in sorted(buckets) if k not in track_order]
+    selected: list[dict] = []
+    idx = 0
+    while len(selected) < limit:
+        progressed = False
+        for key in ordered_keys:
+            bucket = buckets[key]
+            if idx < len(bucket):
+                selected.append(bucket[idx])
+                progressed = True
+                if len(selected) >= limit:
+                    break
+        if not progressed:
+            break
+        idx += 1
+    return selected
+
+
 def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
     """Yield normalized postings using the configuration documented in README.md."""
     http = config.get("http", {})
@@ -2088,7 +2268,11 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
     employment = set(filters.get(
         "employment", {"internship", "apprenticeship", "part-time", "contract", "unspecified"},
     ))
-    categories = set(filters.get("categories", ROLE_PATTERNS))
+    raw_categories = set(filters.get("categories", ROLE_PATTERNS))
+    if "machine-learning" in raw_categories:
+        raw_categories.update({"ai-agents", "llm-eval-rl"})
+    categories = raw_categories
+    allow_ats_software_fulltime = "full-time" in employment
     max_age_days = filters.get("max_age_days")
     if max_age_days is not None:
         if type(max_age_days) is not int or max_age_days < 1:
@@ -2102,12 +2286,20 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
         provider = source.get("type")
         if provider not in {*ENDPOINTS, *PUBLIC_FEEDS, "json", "rss"}:
             raise ValueError(f"Unsupported source type: {provider!r}")
-        deduplicate = provider in {"unstop", "internshala"} or (
+        max_listings = source.get("max_listings")
+        if max_listings is not None:
+            if type(max_listings) is not int or not 1 <= max_listings <= 5000:
+                raise ValueError("source.max_listings must be an integer from 1 to 5000")
+        deduplicate = provider in {"unstop", "internshala", "eightythousandhours"} or (
             provider == "himalayas" and source.get("internship_search") is True
-        )
+        ) or max_listings is not None
         seen_urls = set()
+        buffered: list[dict] | None = [] if max_listings is not None else None
         for row in _rows(source, provider, timeout, max_bytes, page_size, max_pages):
-            job = _normalize(row, source, provider)
+            job = _normalize(
+                row, source, provider,
+                allow_ats_software_fulltime=allow_ats_software_fulltime,
+            )
             if (job and job["eligibility"] in eligibility and job["employment"] in employment
                     and job["category"] in categories):
                 if min_timestamp is not None:
@@ -2120,4 +2312,9 @@ def fetch(config: Mapping) -> Iterable[dict[str, str | int | float | None]]:
                     if job["url"] in seen_urls:
                         continue
                     seen_urls.add(job["url"])
-                yield job
+                if buffered is not None:
+                    buffered.append(job)
+                else:
+                    yield job
+        if buffered is not None:
+            yield from _cap_source_listings(buffered, max_listings)

@@ -1,10 +1,12 @@
 """Workspace HTTP contracts and opt-in desktop/mobile Chromium scenarios."""
 
+import base64
 import io
 import json
 import os
 import re
 import unittest
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from html import unescape
@@ -15,8 +17,7 @@ from types import SimpleNamespace
 from urllib.parse import urlencode
 from unittest.mock import patch
 
-from internship_finder.classify import is_low_quality_post
-from internship_finder.paid_work import OPENINGS, SOURCE, import_openings
+from internship_finder.backup import export_backup
 from internship_finder.web import (
     CatalogHandler,
     CatalogServer,
@@ -93,19 +94,25 @@ class WorkspaceTests(unittest.TestCase):
     def setUp(self):
         self.product = self.enterContext(fixture())
 
-    def request(self, path, form=None, origin=f"http://{HOST}", accept=None):
-        method = "GET" if form is None else "POST"
+    def request(self, path, form=None, origin=f"http://{HOST}", accept=None, json_body=None):
+        method = "GET" if (form is None and json_body is None) else "POST"
         request = f"{method} {path} HTTP/1.0\r\nHost: {HOST}\r\n"
         if accept:
             request += f"Accept: {accept}\r\n"
-        body = "" if form is None else urlencode(form)
-        if form is not None:
-            request += (f"Origin: {origin}\r\nContent-Length: {len(body)}\r\n"
+        if json_body is not None:
+            body = json.dumps(json_body)
+            request += (f"Origin: {origin}\r\nContent-Length: {len(body.encode('utf-8'))}\r\n"
+                        "Content-Type: application/json\r\n")
+        elif form is not None:
+            body = urlencode(form)
+            request += (f"Origin: {origin}\r\nContent-Length: {len(body.encode('utf-8'))}\r\n"
                         "Content-Type: application/x-www-form-urlencoded\r\n")
-        connection = MemoryRequest((request + "\r\n" + body).encode())
+        else:
+            body = ""
+        connection = MemoryRequest((request + "\r\n" + body).encode("utf-8"))
         CatalogHandler(connection, ("127.0.0.1", 12345),
                        SimpleNamespace(product=self.product, hosts={HOST}))
-        headers, _, content = connection.output.decode().partition("\r\n\r\n")
+        headers, _, content = connection.output.decode("utf-8").partition("\r\n\r\n")
         return int(headers.split()[1]), headers, content
 
     def page(self, path):
@@ -113,76 +120,128 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(status, 200)
         return html
 
-    def test_paid_work_shows_actionable_remote_contracts_only(self):
-        common = dict(eligibility="worldwide", employment="contract",
-                      category="software", salary="$50 per hour")
-        with self.product.store() as store:
-            store.refresh("paid-fixture", [
-                dict(common, url=JOB + "paid-api", title="Paid API integration"),
-                dict(common, url=JOB + "paid-qa", title="Paid QA testing",
-                     employment="part-time", eligibility="india"),
-                dict(common, url=JOB + "paid-expired", title="Expired API contract", expires_at=1),
-                dict(common, url=JOB + "paid-us", title="US-only API contract",
-                     eligibility="restricted"),
-                dict(common, url=JOB + "unpaid-api", title="Volunteer API project", salary="Unpaid"),
-            ])
-        html = self.page("/paid-work")
-        self.assertIn('<a href="/paid-work" aria-current="page">Paid Work</a>', html)
-        self.assertIn("Paid API integration", html)
-        self.assertIn("Paid QA testing", html)
-        self.assertIn('href="' + JOB + 'paid-api" target="_blank"', html)
-        self.assertIn("Apply on source", html)
-        self.assertNotIn("Expired API contract", html)
-        self.assertNotIn("US-only API contract", html)
-        self.assertNotIn("Volunteer API project", html)
-        self.assertNotIn("Paid API integration", self.page("/paid-work?q=testing"))
-        status, headers, _ = self.request("/save", {
-            "saved": "1", "url": JOB + "paid-api", "return_to": "/paid-work",
-        })
-        self.assertEqual(status, 303)
-        self.assertIn("Location: /paid-work", headers)
-        self.assertIn("Paid API integration", self.page("/saved"))
+    def test_remote_and_paid_work_routes_removed_and_tags_shown_on_cards(self):
+        self.assertEqual(self.request("/remote")[0], 404)
+        self.assertEqual(self.request("/paid-work")[0], 404)
 
-    def test_curated_openings_have_apply_links_and_fixed_project_budgets(self):
         with self.product.store() as store:
-            store.refresh(SOURCE, [{
-                "url": OPENINGS[0]["url"], "title": "Previously imported project",
-            }])
-            store.refresh(f"{SOURCE}: Upwork", [{
-                "url": "https://www.upwork.com/freelance-jobs/apply/old-upwork-gig",
-                "title": "Old Upwork gig",
-                "employment": "contract",
-                "eligibility": "worldwide",
-                "project_budget": "$450",
-            }])
-            store.set_saved(OPENINGS[0]["url"], True)
-            import_openings(store)
-            import_openings(store)
-            sources = {entry["source"]: entry["count"] for entry in store.sources()}
-        self.assertEqual(sources[SOURCE], 0)
-        self.assertEqual(sources[f"{SOURCE}: Upwork"], 0)
-        checked_at = datetime.fromisoformat("2026-12-05T09:00:00+00:00").timestamp()
-        platforms = {opening["platform"] for opening in OPENINGS}
-        self.assertNotIn("Upwork", platforms)
-        with patch("internship_finder.web.time", return_value=checked_at):
-            pages = {
-                platform: self.page("/paid-work?" + urlencode({"source": f"{SOURCE}: {platform}"}))
-                for platform in platforms
-            }
-            all_paid = self.page("/paid-work")
-        for opening in OPENINGS:
-            self.assertNotIn("upwork.com", opening["url"].lower())
-            if is_low_quality_post(opening):
-                self.assertNotIn('href="' + opening["url"] + '" target="_blank"', pages[opening["platform"]])
-            else:
-                self.assertIn('href="' + opening["url"] + '" target="_blank"', pages[opening["platform"]])
-        self.assertNotIn("Old Upwork gig", all_paid)
-        self.assertIn("₹1,500–₹12,500 fixed price", pages["Freelancer"])
-        self.assertNotIn("Senior full-stack software engineer", pages["Freelancer"])
-        self.assertIn("Senior full-stack software engineer", self.page("/saved"))
-        after_recheck = datetime.fromisoformat("2026-12-11T00:00:00+00:00").timestamp()
-        with patch("internship_finder.web.time", return_value=after_recheck):
-            self.assertNotIn("Reusable Python data export scripts", self.page("/paid-work"))
+            store.refresh("tags-fixture", [
+                dict(
+                    url=JOB + "ww-contract",
+                    title="Contract Rust Agent Engineer",
+                    employment="contract",
+                    eligibility="worldwide",
+                    category="ai-agents",
+                    salary="$75/hr",
+                    published_at="2026-12-05T10:00:00Z",
+                ),
+                dict(
+                    url=JOB + "india-onsite-ft",
+                    title="Security GRC Engineer",
+                    employment="full-time",
+                    eligibility="india-onsite",
+                    location="Bengaluru, India",
+                    category="cybersecurity",
+                    published_at="2026-12-05T11:00:00Z",
+                ),
+                dict(
+                    url=JOB + "india-hybrid-pt",
+                    title="Part-Time LLM Eval Researcher",
+                    employment="part-time",
+                    eligibility="india-hybrid",
+                    location="Hybrid - Hyderabad, India",
+                    category="llm-eval-rl",
+                    published_at="2026-12-05T12:00:00Z",
+                ),
+            ])
+
+        html = self.page("/jobs?source=tags-fixture&sort=newest")
+        nav_labels = re.findall(r'<nav aria-label="Workspace">(.*?)</nav>', html)[0]
+        self.assertEqual(
+            re.findall(r">([^<]+)</a>", nav_labels),
+            ["Jobs", "Internships", "Applied", "Sources"],
+        )
+        self.assertIn('<span class="work-mode remote">Remote · Worldwide</span>', html)
+        self.assertIn('<span class="work-mode onsite">On-site · India</span>', html)
+        self.assertIn('<span class="work-mode hybrid">Hybrid · India</span>', html)
+        self.assertIn('<span class="type contractual">Contract</span>', html)
+        self.assertIn('<span class="type contractual">Part-time</span>', html)
+
+        # Work mode filter replaces the old Remote track
+        remote_only = self.page("/jobs?source=tags-fixture&work_mode=remote")
+        self.assertIn("Contract Rust Agent Engineer", remote_only)
+        self.assertNotIn("Security GRC Engineer", remote_only)
+        self.assertNotIn("Part-Time LLM Eval Researcher", remote_only)
+
+        onsite_only = self.page("/jobs?source=tags-fixture&work_mode=onsite")
+        self.assertIn("Security GRC Engineer", onsite_only)
+        self.assertNotIn("Contract Rust Agent Engineer", onsite_only)
+
+    def test_multi_resume_upload_matching_and_backup(self):
+        # Build a tiny valid DOCX payload
+        buf = io.BytesIO()
+        xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:r><w:t>Skills: RLVR, Benchmark Design, LLM-as-a-Judge, Trace Replay, Python, Docker</w:t></w:r></w:p></w:body>'
+            '</w:document>'
+        )
+        with zipfile.ZipFile(buf, "w") as zf:
+            zf.writestr("word/document.xml", xml)
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+        # Cross-origin upload rejected with 403
+        status, _, _ = self.request(
+            "/resume/upload",
+            origin="https://evil.example",
+            accept="application/json",
+            json_body={"track": "llm-eval-rl", "filename": "eval.docx", "content_base64": b64},
+        )
+        self.assertEqual(status, 403)
+
+        # Valid local upload succeeds and extracts skills
+        status, _, body = self.request(
+            "/resume/upload",
+            accept="application/json",
+            json_body={"track": "llm-eval-rl", "filename": "eval.docx", "content_base64": b64},
+        )
+        self.assertEqual(status, 200)
+        parsed = json.loads(body)
+        self.assertTrue(parsed["ok"])
+        self.assertEqual(parsed["track"], "llm-eval-rl")
+        self.assertIn("RLVR", parsed["skills"])
+
+        with self.product.store() as store:
+            store.refresh("eval-feed", [
+                dict(
+                    url=JOB + "rlvr-role",
+                    title="LLM Evaluation & RLVR Engineer",
+                    employment="full-time",
+                    eligibility="worldwide",
+                    category="llm-eval-rl",
+                    description="Build automated benchmarks, trace replay, and LLM-as-a-judge pipelines in Python and Docker.",
+                    published_at="2026-12-10T10:00:00Z",
+                ),
+            ])
+        html = self.page("/jobs?source=eval-feed&sort=match")
+        self.assertIn("Resume fit: LLM Eval &amp; RLVR", html)
+        self.assertIn("eval.docx", html)
+
+        # Export local private backup includes resume slots
+        with TemporaryDirectory() as outdir:
+            backup_path = Path(outdir) / "backup.json"
+            summary = export_backup(self.product, backup_path)
+            self.assertEqual(summary["resume_slots"], 1)
+            self.assertEqual(backup_path.stat().st_mode & 0o077, 0)
+
+        # Clear slot works
+        status, _, body = self.request(
+            "/resume/upload",
+            {"track": "llm-eval-rl", "clear": "1"},
+            accept="application/json",
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(self.product.read_resumes(), {})
 
     def test_legacy_unstop_listing_hidden_from_catalog_but_bookmark_retained(self):
         url = JOB + "unstop-legacy"
@@ -214,12 +273,12 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("/unknown")[0], 404)
 
     def test_cursor_keeps_filters_order_and_page_limit(self):
-        # Default random mode paginates cleanly with a seed and covers every matching listing once.
-        rand_first = self.page("/jobs?q=Python&eligibility=india")
+        # Default random mode paginates cleanly with a seed when no search query is active.
+        rand_first = self.page("/jobs?eligibility=india")
         self.assertIn('<p class="meta">Random order</p>', rand_first)
         self.assertIn('class="button shuffle-button"', rand_first)
         rand_link = unescape(re.search(r'id="load-more" href="([^"]+)"', rand_first)[1])
-        self.assertIn("q=Python&eligibility=india&seed=", rand_link)
+        self.assertIn("eligibility=india&seed=", rand_link)
         self.assertIn("&after=", rand_link)
         rand_second = self.page(rand_link)
         self.assertEqual(rand_first.count('<article class="listing"'), PAGE_SIZE)
@@ -229,6 +288,15 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(len(rand_urls), len(set(rand_urls)))
         self.assertEqual(len(rand_urls), PAGE_SIZE + 4)
         self.assertEqual(self.request("/jobs?seed=bad!seed")[0], 400)
+
+        # Searching with q automatically sorts by relevance and paginates cleanly.
+        rel_first = self.page("/jobs?q=Python&eligibility=india")
+        self.assertIn('<p class="meta">Best match (search)</p>', rel_first)
+        rel_link = unescape(re.search(r'id="load-more" href="([^"]+)"', rel_first)[1])
+        self.assertIn("q=Python&eligibility=india&after=", rel_link)
+        rel_second = self.page(rel_link)
+        self.assertEqual(rel_first.count('<article class="listing"'), PAGE_SIZE)
+        self.assertEqual(rel_second.count('<article class="listing"'), 4)
 
         # Sorting by latest (sort=newest) ranks published_at ahead of first_seen fallbacks.
         first = self.page("/jobs?q=Python&eligibility=india&sort=newest")
@@ -623,93 +691,9 @@ class WorkspaceTests(unittest.TestCase):
             "/jobs?q=Python&seed=abc123def456",
         )
         self.assertEqual(
-            form_destination("/remote?experience=phd&sort=experience"),
-            "/remote?experience=phd&sort=experience",
+            form_destination("/jobs?work_mode=remote&experience=phd&sort=experience"),
+            "/jobs?work_mode=remote&experience=phd&sort=experience",
         )
-
-    def test_remote_route_filters_sorts_paginates_and_nav_order(self):
-        with self.product.store() as store:
-            remote_jobs = [
-                dict(
-                    url=f"{JOB}remote-{index:02}",
-                    title=f"Remote ML Engineer {index:02}",
-                    employment="full-time",
-                    eligibility="worldwide",
-                    location="Remote - Worldwide",
-                    description=f"Required: Python. Salary: ${120 + index}k/yr.",
-                    published_at=f"2025-09-{(index % 20) + 1:02}T10:00:00Z",
-                )
-                for index in range(PAGE_SIZE + 2)
-            ]
-            remote_jobs.extend([
-                dict(
-                    url=JOB + "remote-intern",
-                    title="Remote AI Intern",
-                    employment="internship",
-                    eligibility="india",
-                    location="Remote, India",
-                    description="Work from home AI internship.",
-                    published_at="2025-09-25T10:00:00Z",
-                ),
-                dict(
-                    url=JOB + "hybrid-role",
-                    title="Bengaluru Hybrid ML Engineer",
-                    employment="full-time",
-                    eligibility="bengaluru-hybrid",
-                    location="Bengaluru (Hybrid)",
-                    description="Hybrid role 3 days in office.",
-                    published_at="2025-09-26T10:00:00Z",
-                ),
-                dict(
-                    url=JOB + "onsite-role",
-                    title="Onsite Security Engineer",
-                    employment="full-time",
-                    eligibility="india-onsite",
-                    location="Hyderabad, India",
-                    description="On-site role in Hyderabad.",
-                    published_at="2025-09-27T10:00:00Z",
-                ),
-            ])
-            store.refresh("remote-feed", remote_jobs)
-
-        html = self.page("/remote?sort=newest")
-        # Navigation order: Jobs, Internships, Remote, Paid Work, Applied, Sources
-        nav_labels = re.findall(r'<nav aria-label="Workspace">(.*?)</nav>', html)[0]
-        self.assertEqual(
-            re.findall(r">([^<]+)</a>", nav_labels),
-            ["Jobs", "Internships", "Remote", "Paid Work", "Applied", "Sources"],
-        )
-        self.assertIn('href="/remote" aria-current="page"', html)
-        self.assertIn("Remote AI Intern", html)
-        self.assertNotIn("Bengaluru Hybrid ML Engineer", html)
-        self.assertNotIn("Onsite Security Engineer", html)
-        self.assertIn('action="/remote"', html)
-        self.assertIn("Built services in Python.", html)
-
-        # Default /remote uses random order and still excludes hybrid and onsite roles
-        random_remote = self.page("/remote")
-        self.assertIn('<p class="meta">Random order</p>', random_remote)
-        self.assertNotIn("Bengaluru Hybrid ML Engineer", random_remote)
-        self.assertNotIn("Onsite Security Engineer", random_remote)
-
-        # Pagination keeps /remote route and filters
-        p1 = self.page("/remote?q=Remote+ML&sort=pay-desc")
-        self.assertEqual(p1.count('<article class="listing"'), PAGE_SIZE)
-        next_link = unescape(re.search(r'id="load-more" href="([^"]+)"', p1)[1])
-        self.assertTrue(next_link.startswith("/remote?"))
-        self.assertIn("sort=pay-desc", next_link)
-        p2 = self.page(next_link)
-        self.assertEqual(p2.count('<article class="listing"'), 2)
-        self.assertNotIn("Bengaluru Hybrid ML Engineer", p1 + p2)
-
-        # Save action preserves return_to=/remote
-        target = "/remote?q=Remote+AI"
-        status, headers, _ = self.request(
-            "/save",
-            {"url": JOB + "remote-intern", "saved": "1", "return_to": target},
-        )
-        self.assertEqual(status, 303)
-        self.assertIn(f"Location: {target}", headers)
 
     def test_phd_experience_filter_and_badge(self):
         with self.product.store() as store:
@@ -734,21 +718,21 @@ class WorkspaceTests(unittest.TestCase):
                 ),
             ])
 
-        all_html = self.page("/remote?sort=newest")
+        all_html = self.page("/jobs?sort=newest")
         self.assertIn('<option value="phd">PhD / Doctoral</option>', all_html)
         self.assertIn('<span class="experience phd">PhD / Doctoral</span>', all_html)
 
-        phd_only = self.page("/remote?experience=phd")
+        phd_only = self.page("/jobs?experience=phd")
         self.assertIn("Research Scientist (PhD)", phd_only)
         self.assertNotIn("Junior ML Engineer", phd_only)
 
     def test_refined_search_aliases_or_phrases_exclusions_and_random_freshness(self):
         with self.product.store() as store:
-            store.refresh("reddit:forhire", [
+            store.refresh("hackernews:hiring", [
                 dict(
                     url=JOB + "react-gig",
                     title="Build a Next.js SaaS dashboard",
-                    company="Reddit r/forhire",
+                    company="Startup A",
                     employment="contract",
                     eligibility="worldwide",
                     category="software",
@@ -780,7 +764,7 @@ class WorkspaceTests(unittest.TestCase):
                 ),
             ])
 
-        # Alias expansion: "js" matches JavaScript / Next.js; "py" matches Python / FastAPI
+        # Alias expansion: "js" matches JavaScript / Next.js
         js_page = self.page("/?" + urlencode({"q": "js"}))
         self.assertIn("Build a Next.js SaaS dashboard", js_page)
         self.assertNotIn("Senior Rust Systems Engineer", js_page)
@@ -790,15 +774,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("FastAPI Backend Automation", or_page)
         self.assertNotIn("Senior Rust Systems Engineer", or_page)
 
-        # Quoted phrase search + searching by source name
-        src_page = self.page("/?" + urlencode({"q": '"reddit:forhire"'}))
+        # Field-scoped source query
+        src_page = self.page("/?" + urlencode({"q": 'source:hackernews'}))
         self.assertIn("Build a Next.js SaaS dashboard", src_page)
         self.assertIn("FastAPI Backend Automation", src_page)
-
-        # Uncertain-eligibility remote paid freelance work now appears in /paid-work too
-        paid_page = self.page("/paid-work")
-        self.assertIn("FastAPI Backend Automation", paid_page)
-        self.assertIn("Build a Next.js SaaS dashboard", paid_page)
 
         # Separate unseeded loads produce different random seeds
         seeds = {
@@ -843,7 +822,7 @@ class WorkspaceTests(unittest.TestCase):
             applied_html,
         )
 
-    def test_jobs_and_internships_restrict_to_ai_and_cyber_while_remote_and_paid_work_keep_software(self):
+    def test_jobs_and_internships_expose_four_track_subcategories_and_filter_non_listings(self):
         with self.product.store() as store:
             store.refresh("section-filter-feed", [
                 dict(
@@ -851,7 +830,7 @@ class WorkspaceTests(unittest.TestCase):
                     title="Applied AI Engineer",
                     employment="contract",
                     eligibility="worldwide",
-                    category="machine-learning",
+                    category="ai-agents",
                     pay="$80/hr",
                     published_at="2026-12-06T10:00:00Z",
                 ),
@@ -864,8 +843,16 @@ class WorkspaceTests(unittest.TestCase):
                     published_at="2026-12-06T10:01:00Z",
                 ),
                 dict(
+                    url=JOB + "eval-job",
+                    title="LLM Evaluation & RLVR Engineer",
+                    employment="full-time",
+                    eligibility="worldwide",
+                    category="llm-eval-rl",
+                    published_at="2026-12-06T10:01:30Z",
+                ),
+                dict(
                     url=JOB + "sw-job",
-                    title="Shopify Theme Developer",
+                    title="Backend Rust Developer",
                     employment="contract",
                     eligibility="worldwide",
                     category="software",
@@ -877,7 +864,7 @@ class WorkspaceTests(unittest.TestCase):
                     title="Deep Learning Intern",
                     employment="internship",
                     eligibility="india",
-                    category="machine-learning",
+                    category="ai-agents",
                     published_at="2026-12-06T10:03:00Z",
                 ),
                 dict(
@@ -889,8 +876,16 @@ class WorkspaceTests(unittest.TestCase):
                     published_at="2026-12-06T10:04:00Z",
                 ),
                 dict(
+                    url=JOB + "eval-intern",
+                    title="Benchmark Evaluation Intern",
+                    employment="internship",
+                    eligibility="worldwide",
+                    category="llm-eval-rl",
+                    published_at="2026-12-06T10:04:30Z",
+                ),
+                dict(
                     url=JOB + "sw-intern",
-                    title="WordPress Web Dev Intern",
+                    title="Python Web Dev Intern",
                     employment="internship",
                     eligibility="india",
                     category="software",
@@ -901,7 +896,7 @@ class WorkspaceTests(unittest.TestCase):
                     title="4th year CSE student looking for a remote internship",
                     employment="internship",
                     eligibility="worldwide",
-                    category="machine-learning",
+                    category="ai-agents",
                     description="Portfolio: https://student.example.dev",
                     published_at="2026-12-06T10:06:00Z",
                 ),
@@ -917,30 +912,36 @@ class WorkspaceTests(unittest.TestCase):
                 ),
             ])
 
-        jobs_html = self.page("/jobs?sort=newest")
+        jobs_html = self.page("/jobs?source=section-filter-feed&sort=newest")
+        for label in ("AI &amp; Agentic Systems", "Cybersecurity &amp; GRC", "LLM Eval &amp; RLVR", "General Software Dev"):
+            self.assertIn(label, jobs_html)
         self.assertIn("Applied AI Engineer", jobs_html)
         self.assertIn("Cloud Security Engineer", jobs_html)
-        self.assertNotIn("Shopify Theme Developer", jobs_html)
-        self.assertNotIn("WordPress Web Dev Intern", jobs_html)
+        self.assertIn("LLM Evaluation &amp; RLVR Engineer", jobs_html)
+        self.assertIn("Backend Rust Developer", jobs_html)
+        self.assertNotIn("Python Web Dev Intern", jobs_html)
         self.assertNotIn("Web Developer | $15/hr", jobs_html)
 
-        intern_html = self.page("/internships?sort=newest")
+        # Subcategory filtering under /jobs
+        jobs_eval = self.page("/jobs?source=section-filter-feed&category=llm-eval-rl")
+        self.assertIn("LLM Evaluation &amp; RLVR Engineer", jobs_eval)
+        self.assertNotIn("Backend Rust Developer", jobs_eval)
+
+        jobs_sw = self.page("/jobs?source=section-filter-feed&category=software")
+        self.assertIn("Backend Rust Developer", jobs_sw)
+        self.assertNotIn("Cloud Security Engineer", jobs_sw)
+
+        # Subcategory filtering under /internships
+        intern_html = self.page("/internships?source=section-filter-feed&sort=newest")
         self.assertIn("Deep Learning Intern", intern_html)
         self.assertIn("SOC Analyst Intern", intern_html)
-        self.assertNotIn("WordPress Web Dev Intern", intern_html)
+        self.assertIn("Benchmark Evaluation Intern", intern_html)
+        self.assertIn("Python Web Dev Intern", intern_html)
         self.assertNotIn("4th year CSE student", intern_html)
 
-        remote_html = self.page("/remote?sort=newest")
-        self.assertIn("Shopify Theme Developer", remote_html)
-        self.assertIn("WordPress Web Dev Intern", remote_html)
-        self.assertIn("Applied AI Engineer", remote_html)
-        self.assertNotIn("4th year CSE student", remote_html)
-        self.assertNotIn("Web Developer | $15/hr", remote_html)
-
-        paid_html = self.page("/paid-work?sort=newest")
-        self.assertIn("Shopify Theme Developer", paid_html)
-        self.assertIn("Applied AI Engineer", paid_html)
-        self.assertNotIn("Web Developer | $15/hr", paid_html)
+        intern_sw = self.page("/internships?source=section-filter-feed&category=software")
+        self.assertIn("Python Web Dev Intern", intern_sw)
+        self.assertNotIn("SOC Analyst Intern", intern_sw)
 
     def test_applied_listings_move_exclusively_to_applied_section_and_undo_restores(self):
         with self.product.store() as store:
@@ -967,9 +968,9 @@ class WorkspaceTests(unittest.TestCase):
             ])
 
         # Before marking applied, each listing appears in its normal sections.
-        for route in ("/", "/jobs", "/remote", "/paid-work"):
+        for route in ("/", "/jobs"):
             self.assertIn("Moveable Remote Contract AI", self.page(f"{route}?q=Moveable+Remote+Contract+AI"))
-        for route in ("/", "/internships", "/remote"):
+        for route in ("/", "/internships"):
             self.assertIn("Moveable Remote ML Intern", self.page(f"{route}?q=Moveable+Remote+ML+Intern"))
 
         # Mark both applied.
@@ -977,7 +978,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.request("/applied", {"url": JOB + "move-intern", "applied": "1"})[0], 303)
 
         # Excluded from every normal view.
-        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work"):
+        for route in ("/", "/jobs", "/internships"):
             html = self.page(f"{route}?q=Moveable+Remote")
             self.assertNotIn("Moveable Remote Contract AI", html)
             self.assertNotIn("Moveable Remote ML Intern", html)
@@ -992,9 +993,9 @@ class WorkspaceTests(unittest.TestCase):
         # Undoing applied restores listings to normal views.
         self.assertEqual(self.request("/applied", {"url": JOB + "move-contract", "applied": "0"})[0], 303)
         self.assertEqual(self.request("/applied", {"url": JOB + "move-intern", "applied": "0"})[0], 303)
-        for route in ("/", "/jobs", "/remote", "/paid-work"):
+        for route in ("/", "/jobs"):
             self.assertIn("Moveable Remote Contract AI", self.page(f"{route}?q=Moveable+Remote+Contract+AI"))
-        for route in ("/", "/internships", "/remote"):
+        for route in ("/", "/internships"):
             self.assertIn("Moveable Remote ML Intern", self.page(f"{route}?q=Moveable+Remote+ML+Intern"))
 
     def test_applied_route_redirects_to_saved(self):
@@ -1053,7 +1054,7 @@ class WorkspaceTests(unittest.TestCase):
         )
         self.assertEqual(status, 303)
         self.assertIn("Location: /jobs?q=Dismissable", headers)
-        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work", "/saved"):
+        for route in ("/", "/jobs", "/internships", "/saved"):
             self.assertNotIn("Dismissable Paid AI Role", self.page(f"{route}?q=Dismissable"))
 
         # Dismissed status persists across source refresh.
@@ -1070,7 +1071,7 @@ class WorkspaceTests(unittest.TestCase):
                     published_at="2026-12-09T10:00:00Z",
                 ),
             ])
-        for route in ("/", "/jobs", "/remote", "/paid-work", "/saved"):
+        for route in ("/", "/jobs", "/saved"):
             self.assertNotIn("Dismissable Paid AI Role Refreshed", self.page(f"{route}?q=Dismissable"))
 
         # JSON POST /dismiss with dismissed=0 restores the listing.
@@ -1102,7 +1103,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("Dismissable Paid AI Role Refreshed", self.page("/saved"))
 
     def test_application_status_filter_only_on_applied_section(self):
-        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work"):
+        for route in ("/", "/jobs", "/internships"):
             html = self.page(route)
             self.assertNotIn('<select name="applied">', html)
             self.assertNotIn("Application status", html)
@@ -1127,7 +1128,8 @@ class WorkspaceTests(unittest.TestCase):
             ({"type": "remotive", "company": "Remotive", "name": "Remotive"}, "remotive:Remotive"),
             ({"type": "jobicy", "industry": "dev", "company": "Jobicy"}, "jobicy:dev"),
             ({"type": "jobicy", "industry": "dev", "tag": "python", "company": "Jobicy"}, "jobicy:dev:python"),
-            ({"type": "jobicy", "tag": "ai", "company": "Jobicy"}, "jobicy::ai"),
+            ({"type": "jobicy", "tag": "ai", "company": "Jobicy"}, "jobicy:ai"),
+            ({"type": "jobicy", "geo": "anywhere", "company": "Jobicy Worldwide"}, "jobicy:anywhere"),
             ({"type": "jobicy", "company": "Jobicy", "name": "Jobicy"}, "jobicy:Jobicy"),
             ({"type": "jobicy"}, "jobicy:Jobicy"),
             ({"type": "internshala", "name": "ai-ml", "company": "Internshala"}, "internshala:ai-ml"),
@@ -1343,7 +1345,7 @@ class WorkspaceTests(unittest.TestCase):
             ])
             store.set_saved(JOB + "ai-video-spam", True)
 
-        for route in ("/", "/jobs", "/internships", "/remote", "/paid-work"):
+        for route in ("/", "/jobs", "/internships"):
             html = self.page(f"{route}?source=quality-feed")
             self.assertNotIn("InAmigos Foundation", html)
             self.assertNotIn("AI Video Generation Intern", html)
@@ -1453,7 +1455,6 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             self.assertIn("&after=", page.url)
             expect(page.locator(".listing")).to_have_count(4)
             for view, title in (("Internships", "Python internship"),
-                                ("Remote", "Remote"),
                                 ("Sources", "Source health")):
                 page.get_by_role("link", name=view, exact=True).click()
                 expect(page.get_by_role("heading", name=title, exact=True)).to_be_visible()
@@ -1545,7 +1546,7 @@ class ChromiumWorkspaceTests(unittest.TestCase):
             self.assertTrue(page.evaluate("window.__noReload === true"))
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))
 
-            # Remote view fits mobile viewport with zero horizontal overflow
-            page.get_by_role("link", name="Remote", exact=True).click()
-            expect(page.get_by_role("heading", name="Remote", exact=True)).to_be_visible()
+            # Internships track tabs fit mobile viewport with zero horizontal overflow
+            page.get_by_role("link", name="Internships", exact=True).click()
+            expect(page.get_by_role("heading", name="Internships", exact=True)).to_be_visible()
             self.assertTrue(page.evaluate("document.documentElement.scrollWidth === window.innerWidth"))

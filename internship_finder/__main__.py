@@ -1,10 +1,11 @@
-"""Run the private jobs, internships and apprenticeships workspace or refresh its sources once."""
+"""Run the private local jobs and internships workspace or manage sources and resumes."""
 
 import argparse
 import os
 from pathlib import Path
 
-from .static_export import export_backup, export_static
+from .backup import export_backup
+from .resumes import RESUME_TRACKS, TRACK_LABELS
 from .web import Product, refresh_safely, serve
 
 
@@ -18,15 +19,22 @@ def main(argv=None):
     parser.add_argument("--config", type=Path, default=Path(__file__).resolve().parent.parent / "sources.json",
                         help="path to the source configuration")
     commands = parser.add_subparsers(dest="command")
-    server = commands.add_parser("serve", help="start the local workspace on loopback")
+    server = commands.add_parser("serve", help="start the local workspace on loopback (127.0.0.1)")
     server.add_argument("--port", type=int, default=8765)
     refresh = commands.add_parser("refresh", help="refresh sources once and exit")
     refresh.add_argument("--due", action="store_true", help="skip if refreshed within the last 10 hours")
-    static = commands.add_parser("export-static", help="build a static site bundle for GitHub Pages / Cloudflare Pages")
-    static.add_argument("--output", type=Path, default=Path("dist"), help="output directory for static assets")
-    static.add_argument("--refresh", action="store_true", help="refresh sources before exporting")
-    static.add_argument("--repo", default="", help="GitHub repository slug (owner/name) for Actions link")
-    backup = commands.add_parser("export-backup", help="export local resume, saved, and applied state as JSON")
+    imp = commands.add_parser(
+        "import-resumes",
+        help="extract PDF, DOCX, or TXT resumes into private local state",
+    )
+    imp.add_argument("path", type=Path, help="folder containing resumes or a single resume file")
+    imp.add_argument(
+        "--track",
+        choices=RESUME_TRACKS,
+        default=None,
+        help="explicit resume track when importing a single file",
+    )
+    backup = commands.add_parser("export-backup", help="export local resumes, saved, and applied state as JSON")
     backup.add_argument("--output", type=Path, default=Path("internship-finder-backup.json"),
                         help="destination JSON backup file")
     args = parser.parse_args(argv)
@@ -47,23 +55,21 @@ def main(argv=None):
                 "failed": "Refresh failed. See the error above.",
             }[outcome])
             return 0 if outcome in {"complete", "current"} or (args.due and outcome == "busy") else 1
-        if args.command == "export-static":
-            summary = export_static(
-                product,
-                args.output.expanduser(),
-                refresh=args.refresh,
-                repo=args.repo,
-            )
-            print(
-                f"Exported static site to {summary['output']} "
-                f"({summary['listings']} listings, {summary['sources']} sources)."
-            )
+        if args.command == "import-resumes":
+            imported = product.import_resumes(args.path.expanduser(), track=args.track)
+            for track_key, record in imported.items():
+                skills_count = len(record.get("skills", []))
+                print(
+                    f"Imported {TRACK_LABELS[track_key]} ({track_key}): "
+                    f"{record.get('filename') or 'text'} ({skills_count} extracted skills)."
+                )
             return 0
         if args.command == "export-backup":
             summary = export_backup(product, args.output.expanduser())
             print(
                 f"Exported private backup to {summary['output']} "
-                f"({summary['saved']} saved, {summary['applied']} applied)."
+                f"({summary['saved']} saved, {summary['applied']} applied, "
+                f"{summary['resume_slots']} resume tracks)."
             )
             return 0
         serve(product, port)

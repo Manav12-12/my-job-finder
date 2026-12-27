@@ -1,5 +1,7 @@
-"""Private, server-rendered catalog and scheduled source refresh."""
+"""Private, local-only server-rendered catalog, multi-resume matching, and scheduled source refresh."""
 
+import base64
+import binascii
 import json
 import logging
 import os
@@ -25,22 +27,44 @@ from .classify import (
     PAY_FILTER_OPTIONS,
     POSTED_FILTER_OPTIONS,
     SORT_OPTIONS,
+    TRACK_CATEGORIES,
+    WORK_MODE_FILTER_OPTIONS,
     apply_cursor,
+    classify_track,
     compact_location,
+    contractual_label,
     experience_level,
+    is_contractual_listing,
     is_fresh_listing,
     is_low_quality_post,
     is_non_listing_post,
-    is_remote_listing,
-    is_specialized_category,
     matches_experience,
     matches_pay,
     matches_posted,
+    matches_work_mode,
     pay_info,
     sort_entries,
+    work_mode,
+    work_mode_label,
 )
 from .fit import assess
-from .paid_work import import_openings
+from .resumes import (
+    MAX_RESUME_BYTES,
+    RESUME_TRACKS,
+    RESUME_TRACK_SHORT_LABELS,
+    TRACK_LABELS,
+    TRACK_SUMMARIES,
+    TRACKS,
+    build_resume_record,
+    detect_resume_track,
+    discover_resume_files,
+    extract_resume_bytes,
+    extract_resume_file,
+    read_resumes_file,
+    score_job_against_resumes,
+    write_resumes_file,
+)
+from .search import evaluate_search, parse_search_query
 from .sources import fetch
 from .storage import Store, dedupe_listings
 
@@ -48,41 +72,13 @@ from .storage import Store, dedupe_listings
 REFRESH_INTERVAL = 10 * 60 * 60
 DEFAULT_SOURCE_CONCURRENCY = 16
 MAX_FORM_BYTES = 512 * 1024
+MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 PAGE_SIZE = 12
 SEED_RE = re.compile(r"^[0-9A-Za-z_-]{1,32}$")
-SEARCH_TOKEN_RE = re.compile(r'(-?)"([^"]+)"|(\S+)')
-SEARCH_ALIASES = {
-    "ai": ("ai", "artificial intelligence", "machine learning", "llm", "genai"),
-    "ml": ("ml", "machine learning", "deep learning", "ai/ml"),
-    "dl": ("dl", "deep learning", "neural"),
-    "nlp": ("nlp", "natural language processing", "llm"),
-    "cv": ("cv", "computer vision"),
-    "cyber": ("cyber", "cybersecurity", "infosec", "appsec", "devsecops", "security"),
-    "sec": ("sec", "security", "cybersecurity", "infosec", "appsec"),
-    "js": ("js", "javascript", "node.js", "nodejs", "react", "next.js"),
-    "ts": ("ts", "typescript"),
-    "py": ("py", "python", "django", "fastapi", "flask"),
-    "fe": ("fe", "frontend", "front-end", "react", "vue", "angular"),
-    "be": ("be", "backend", "back-end", "api"),
-    "fs": ("fs", "fullstack", "full-stack", "full stack"),
-    "fullstack": ("fullstack", "full-stack", "full stack"),
-    "frontend": ("frontend", "front-end", "front end"),
-    "backend": ("backend", "back-end", "back end"),
-    "swe": ("swe", "software engineer", "software engineering", "software developer"),
-    "sde": ("sde", "software engineer", "software developer"),
-    "k8s": ("k8s", "kubernetes"),
-    "node": ("node", "node.js", "nodejs"),
-    "react": ("react", "reactjs", "react.js", "next.js"),
-    "freelance": ("freelance", "freelancer", "contract", "contractor", "gig", "fixed price"),
-    "contract": ("contract", "contractor", "freelance", "freelancer"),
-    "intern": ("intern", "internship", "apprentice", "apprenticeship", "co-op"),
-    "wfh": ("wfh", "remote", "work from home", "distributed"),
-}
+
 VIEWS = {
     "/jobs": "Jobs",
     "/internships": "Internships",
-    "/remote": "Remote",
-    "/paid-work": "Paid Work",
     "/saved": "Applied",
     "/sources": "Sources",
 }
@@ -90,6 +86,7 @@ INTERNSHIP_TYPES = {"internship", "apprenticeship"}
 WORKSPACE_PATHS = {"/", *VIEWS}
 FILTERS = {
     "category": "Category",
+    "work_mode": "Work mode",
     "eligibility": "Eligibility",
     "employment": "Employment",
     "source": "Source",
@@ -147,6 +144,7 @@ class Product:
         self.config = Path(config)
         self.catalog = self.directory / "catalog.sqlite3"
         self.resume = self.directory / "resume.txt"
+        self.resumes_file = self.directory / "resumes.json"
         self.schedule = self.directory / "refresh.sqlite3"
         for path in (self.catalog, self.schedule):
             try:
@@ -154,7 +152,7 @@ class Product:
             except FileExistsError:
                 continue
             os.close(descriptor)
-        for path in (self.catalog, self.resume, self.schedule):
+        for path in (self.catalog, self.resume, self.resumes_file, self.schedule):
             if path.is_symlink():
                 raise ValueError(f"Private data file cannot be a symlink: {path.name}")
             if path.exists() and (not path.is_file() or path.stat().st_mode & 0o077):
@@ -162,7 +160,6 @@ class Product:
 
     @contextmanager
     def store(self):
-        # Store owns its SQLite connection and does not expose a close method.
         store = Store(self.catalog)
         with closing(store._connection):
             yield store
@@ -179,11 +176,59 @@ class Product:
         ) as output:
             temporary = Path(output.name)
             try:
+                os.chmod(temporary, 0o600)
                 output.write(value)
                 output.close()
                 temporary.replace(self.resume)
             finally:
                 temporary.unlink(missing_ok=True)
+
+    def read_resumes(self) -> dict[str, dict]:
+        return read_resumes_file(self.resumes_file)
+
+    def save_resume_slot(self, track: str, text: str, *, filename: str = "") -> dict:
+        if track not in RESUME_TRACKS:
+            raise ValueError(f"Unknown resume track: {track!r}")
+        current = self.read_resumes()
+        cleaned = (text or "").strip()
+        if not cleaned:
+            current.pop(track, None)
+            write_resumes_file(self.resumes_file, current)
+            return {}
+        record = build_resume_record(track, cleaned, filename=filename)
+        current[track] = record
+        write_resumes_file(self.resumes_file, current)
+        return record
+
+    def clear_resume_slot(self, track: str) -> None:
+        if track not in RESUME_TRACKS:
+            raise ValueError(f"Unknown resume track: {track!r}")
+        current = self.read_resumes()
+        if track in current:
+            current.pop(track, None)
+            write_resumes_file(self.resumes_file, current)
+
+    def import_resumes(self, path: Path, *, track: str | None = None) -> dict[str, dict]:
+        target = Path(path).expanduser()
+        imported: dict[str, dict] = {}
+        if target.is_dir():
+            if track is not None:
+                raise ValueError("--track can only be used when importing a single file")
+            discovered = discover_resume_files(target)
+            for detected_track, file_path in discovered.items():
+                text = extract_resume_file(file_path)
+                imported[detected_track] = self.save_resume_slot(
+                    detected_track, text, filename=file_path.name
+                )
+            return imported
+        if not target.is_file():
+            raise FileNotFoundError(f"Resume path not found: {target}")
+        text = extract_resume_file(target)
+        chosen_track = track or detect_resume_track(text)
+        imported[chosen_track] = self.save_resume_slot(
+            chosen_track, text, filename=target.name
+        )
+        return imported
 
     def last_refresh(self):
         with closing(sqlite3.connect(self.schedule)) as schedule:
@@ -234,16 +279,17 @@ class Product:
                 ordered = _interleave_sources(configured)
                 with self.store() as store, ThreadPoolExecutor(max_workers=concurrency) as workers:
                     pending = {
-                        workers.submit(fetch_snapshot, config, entry): name
+                        workers.submit(fetch_snapshot, config, entry): (name, bool(entry.get("max_listings")))
                         for name, entry in ordered
                     }
                     for result in as_completed(pending):
-                        name = pending[result]
+                        name, prune_stale = pending[result]
                         try:
-                            store.refresh(name, result.result())
+                            store.refresh(name, result.result(), prune_stale=prune_stale)
                         except (OSError, ValueError, TypeError, KeyError, SyntaxError, HTTPException) as error:
                             failed = True
                             store.record_failure(name, str(error) or type(error).__name__)
+                    store.retire_sources(configured.keys())
 
                 schedule.execute("INSERT OR REPLACE INTO refresh VALUES (1, ?)", (time(),))
                 return "errors" if failed else "complete"
@@ -289,8 +335,9 @@ def source_name(entry):
     if provider == "remotive" and entry.get("category"):
         return f"remotive:{entry['category']}"
     if provider == "jobicy":
-        if entry.get("industry") or entry.get("tag"):
-            return f"jobicy:{entry.get('industry') or ''}:{entry.get('tag') or ''}".rstrip(":")
+        parts = [entry.get("geo") or "", entry.get("industry") or "", entry.get("tag") or ""]
+        if any(parts):
+            return "jobicy:" + ":".join(p for p in parts if p)
         return f"jobicy:{entry.get('company') or 'Jobicy'}"
     if provider == "internshala":
         if entry.get("name"):
@@ -303,9 +350,17 @@ def source_name(entry):
 
 def option_label(value):
     return {
-        "machine-learning": "AI / Machine learning",
-        "software": "Software / Web dev",
+        "ai-agents": TRACK_LABELS["ai-agents"],
+        "cybersecurity": TRACK_LABELS["cybersecurity"],
+        "llm-eval-rl": TRACK_LABELS["llm-eval-rl"],
+        "software": TRACK_LABELS["software"],
+        "machine-learning": TRACK_LABELS["ai-agents"],
         "bengaluru-hybrid": "Bengaluru hybrid",
+        "india-hybrid": "India hybrid",
+        "india-onsite": "India on-site",
+        "remote": "Remote",
+        "hybrid": "Hybrid",
+        "onsite": "On-site",
         "non-entry": "Not entry level",
         "phd": "PhD / Doctoral",
         "24h": "Last 24 hours",
@@ -367,12 +422,53 @@ def return_field(target):
     return f'<input type="hidden" name="return_to" value="{escape(target)}">'
 
 
-def fit_details(resume, description):
-    if not resume.strip():
-        return '<p class="fit-prompt"><a href="#resume">Add resume text to assess fit</a></p>'
-    result = assess(resume, description)
+def _effective_resume_text(resume, resumes, track, best_track):
+    if resume and resume.strip():
+        return resume
+    if best_track and best_track in resumes:
+        return resumes[best_track]["text"]
+    if track in resumes:
+        return resumes[track]["text"]
+    if resumes:
+        return "\n\n".join(rec["text"] for rec in resumes.values() if rec.get("text"))
+    return ""
+
+
+def fit_details(resume, description, *, resumes=None, resume_match=None, track=""):
+    resumes = resumes or {}
+    best_track = resume_match.get("best_track") if isinstance(resume_match, dict) else None
+    best_score = resume_match.get("best_score", 0) if isinstance(resume_match, dict) else 0
+    matched_skills = (
+        resume_match.get("matched_skills", {}).get(best_track, [])
+        if isinstance(resume_match, dict) and best_track
+        else []
+    )
+    active_resume = _effective_resume_text(resume, resumes, track, best_track)
+    if not active_resume.strip():
+        return '<p class="fit-prompt"><a href="#resume">Add or upload resumes to assess fit</a></p>'
+
+    result = assess(active_resume, description)
     score = result["score"]
-    heading = f"Fit details · {score:.0%} matched" if score is not None else "Fit details · Unknown"
+    if score is not None:
+        heading = f"Fit details · {score:.0%} criteria matched"
+    elif best_track and best_score > 0:
+        heading = f"Fit details · {best_score}% {RESUME_TRACK_SHORT_LABELS[best_track]} match"
+    else:
+        heading = "Fit details · Unknown"
+
+    extra_blocks = []
+    if best_track and best_score > 0:
+        track_scores = []
+        for slot in RESUME_TRACKS:
+            val = resume_match["scores"].get(slot)
+            if val is not None:
+                track_scores.append(f"{RESUME_TRACK_SHORT_LABELS[slot]}: {val}%")
+        if track_scores:
+            extra_blocks.append(f"<dt>Resume track alignment</dt><dd>{escape(' · '.join(track_scores))}</dd>")
+        if matched_skills:
+            pills = "".join(f'<span class="skill-chip">{escape(skill)}</span>' for skill in matched_skills)
+            extra_blocks.append(f'<dt>Matched resume skills</dt><dd class="skill-chips">{pills}</dd>')
+
     criteria = []
     for key, label in FIT_FIELDS.items():
         entries = []
@@ -382,7 +478,7 @@ def fit_details(resume, description):
             entries.append(f"<li>{escape(item)}{detail}</li>")
         values = f'<ul>{"".join(entries)}</ul>' if entries else "None identified"
         criteria.append(f"<dt>{label}</dt><dd>{values}</dd>")
-    return f'<details class="fit"><summary>{heading}</summary><dl>{"".join(criteria)}</dl></details>'
+    return f'<details class="fit"><summary>{escape(heading)}</summary><dl>{"".join(extra_blocks)}{"".join(criteria)}</dl></details>'
 
 
 def description_preview(description):
@@ -405,7 +501,7 @@ def employment_group(employment):
     return "internship" if employment in INTERNSHIP_TYPES else employment
 
 
-def listing(job, resume, target, now):
+def listing(job, resume, target, now, *, resumes=None):
     title = escape(str(job.get("title", "Untitled listing")))
     company = escape(str(job.get("company", "")))
     location = escape(compact_location(job.get("location", ""), eligibility=str(job.get("eligibility") or "")))
@@ -425,18 +521,41 @@ def listing(job, resume, target, now):
         'target="_blank" rel="noopener noreferrer">Apply on source</a>'
     )
     date, date_kind = publication(job)
-    employment = option_label(employment_group(job.get("employment")) or "job")
-    eligibility = option_label(job.get("eligibility") or "uncertain")
+    raw_emp = str(job.get("employment") or "")
+    emp_label = option_label(employment_group(raw_emp) or "job")
+    contractual = is_contractual_listing(job)
+    contract_lbl = contractual_label(job)
+    mode = work_mode(job)
+    mode_lbl = work_mode_label(job)
+    track = classify_track(job)
+    track_label = TRACK_LABELS.get(track, option_label(track))
     state = listing_state(job, now)
-    category = option_label(job["category"]) if job.get("category") else ""
     experience = experience_level(job)
     pay = pay_info(job)
+    resume_match = job.get("_resume_match")
+
     tags = []
     if is_fresh_listing(job, publication, now):
         tags.append(("fresh-badge", "New"))
-    tags.append(("type", employment))
-    if category:
-        tags.append(("", category))
+
+    # Work mode tag (Remote vs Hybrid vs On-site)
+    if mode_lbl:
+        tags.append((f"work-mode {mode}", mode_lbl))
+
+    # Contractual tag highlighted separately when contractual, otherwise standard employment badge
+    if contractual:
+        tags.append(("type contractual", contract_lbl))
+        if employment_group(raw_emp) == "internship":
+            tags.append(("type", "Internship"))
+    elif raw_emp and raw_emp != "unspecified":
+        tags.append(("type", emp_label))
+
+    tags.append((f"track track-{track}", track_label))
+
+    if isinstance(resume_match, dict) and resume_match.get("best_track") and resume_match.get("best_score", 0) >= 25:
+        short = RESUME_TRACK_SHORT_LABELS[resume_match["best_track"]]
+        tags.append(("resume-match", f"Resume fit: {short} · {resume_match['best_score']}%"))
+
     if experience != "unspecified":
         exp_kind = "experience phd" if experience == "phd" else "experience"
         tags.append((exp_kind, option_label(experience)))
@@ -444,7 +563,6 @@ def listing(job, resume, target, now):
         pay_kind = "pay" if pay["status"] == "paid" else "pay attention"
         tags.append((pay_kind, pay["label"]))
     tags.extend([
-        ("eligibility", f"Eligibility: {eligibility}"),
         ("current" if state == "current" else "attention", option_label(state)),
         ("applied-status current" if job["applied"] else "applied-status",
          "Applied" if job["applied"] else "Not applied"),
@@ -469,14 +587,14 @@ def listing(job, resume, target, now):
           <button class="remove-listing" name="dismissed" value="1" aria-label="Remove listing">Remove</button>
         </form>""")
     return f"""
-<article class="listing" data-url="{url}" data-applied="{int(bool(job['applied']))}" data-saved="{int(bool(job['saved']))}">
+<article class="listing" data-url="{url}" data-applied="{int(bool(job['applied']))}" data-saved="{int(bool(job['saved']))}" data-track="{escape(track)}">
   <div class="tags">{badges}</div>
-  <h3 tabindex="-1"><a href="{url}" rel="noreferrer">{title}</a></h3>
+  <h3 tabindex="-1"><a href="{url}" target="_blank" rel="noopener noreferrer">{title}</a></h3>
   <p class="meta">{company}{' · ' + location if location else ''}</p>
   <p class="meta">{date_kind}: {date_label(date)}</p>
   {description_preview(description)}
   <div class="actions">{apply_link}{''.join(actions)}</div>
-  {fit_details(resume, description)}
+  {fit_details(resume, description, resumes=resumes, resume_match=resume_match, track=track)}
   <p class="meta provenance">Sources: {provenance}</p>
 </article>"""
 
@@ -592,79 +710,95 @@ def listing_state(job, now):
     return "stale" if job["stale"] else "current"
 
 
-def _search_haystack(job):
-    pay = pay_info(job)
-    exp = experience_level(job)
-    sources = " ".join(str(src) for src in job.get("sources", ()) if src)
-    parts = [
-        str(job.get(key, ""))
-        for key in (
-            "title", "company", "location", "description", "category",
-            "eligibility", "employment", "project_budget", "pay", "salary",
+def _track_tabs_html(path, base_params, selected_category, track_counts):
+    total = sum(track_counts.values())
+    tabs = []
+    all_params = {k: v for k, v in base_params.items() if k != "category"}
+    all_href = escape(page_url(path, all_params))
+    all_current = ' aria-current="page"' if not selected_category else ""
+    tabs.append(
+        f'<a class="track-tab{" is-active" if not selected_category else ""}" href="{all_href}" '
+        f'data-track=""{all_current}>All <span class="tab-count">{total}</span></a>'
+    )
+    for slug, label in TRACKS:
+        params = {**all_params, "category": slug}
+        href = escape(page_url(path, params))
+        active = selected_category == slug
+        current = ' aria-current="page"' if active else ""
+        count = track_counts.get(slug, 0)
+        tabs.append(
+            f'<a class="track-tab{" is-active" if active else ""}" href="{href}" '
+            f'data-track="{escape(slug)}"{current}>{escape(label)} '
+            f'<span class="tab-count">{count}</span></a>'
         )
-    ]
-    parts.extend((
-        sources,
-        option_label(job["category"]) if job.get("category") else "",
-        option_label(exp) if exp != "unspecified" else "",
-        pay["label"],
-        pay["status"] if pay["status"] != "unspecified" else "",
-    ))
-    return " ".join(part for part in parts if part).casefold()
+    return f'<nav class="track-tabs" id="track-tabs" aria-label="Role categories">{"".join(tabs)}</nav>'
 
 
-def _term_matches(term, haystack):
-    variants = SEARCH_ALIASES.get(term)
-    if variants:
-        return any(
-            (re.search(rf"\b{re.escape(alias)}\b", haystack) if len(alias) <= 2 else alias in haystack)
-            for alias in variants
-        )
-    return term in haystack
+def _resume_panel_html(resume, resumes, target):
+    slot_cards = []
+    for track in RESUME_TRACKS:
+        record = resumes.get(track)
+        label = TRACK_LABELS[track]
+        summary = TRACK_SUMMARIES[track]
+        if record:
+            filename = record.get("filename") or "Uploaded resume"
+            skills = record.get("skills") or []
+            chips = "".join(f'<span class="skill-chip">{escape(s)}</span>' for s in skills[:10])
+            more = f'<span class="skill-chip muted">+{len(skills) - 10} more</span>' if len(skills) > 10 else ""
+            status_html = (
+                f'<p class="resume-slot-file-meta"><strong>{escape(filename)}</strong> '
+                f'· {len(skills)} skills extracted</p>'
+                f'<div class="skill-chips">{chips}{more}</div>'
+            )
+            clear_btn = (
+                f'<form class="resume-clear-form" action="/resume/upload" method="post">'
+                f'{return_field(target)}<input type="hidden" name="track" value="{escape(track)}">'
+                f'<input type="hidden" name="clear" value="1">'
+                f'<button type="submit" class="remove-listing resume-clear-btn">Clear</button></form>'
+            )
+        else:
+            status_html = '<p class="meta">No resume uploaded for this track yet.</p>'
+            clear_btn = ""
+
+        slot_cards.append(f"""
+<div class="resume-slot" data-track="{escape(track)}">
+  <div class="resume-slot-head">
+    <h3>{escape(label)}</h3>
+    <span class="resume-slot-state{" is-loaded" if record else ""}">{"Loaded" if record else "Empty"}</span>
+  </div>
+  <p class="meta resume-slot-summary">{escape(summary)}</p>
+  {status_html}
+  <div class="actions resume-slot-actions">
+    <label class="button file-upload-button">
+      {"Replace resume" if record else "Upload resume"}
+      <input type="file" class="resume-file-input" data-track="{escape(track)}" accept=".pdf,.docx,.txt,.md" hidden>
+    </label>
+    {clear_btn}
+  </div>
+</div>""")
+
+    return f"""
+<section class="panel" id="resume">
+  <div class="toolbar">
+    <h2>Resumes &amp; local fit matching</h2>
+    <span class="meta">Stored strictly on this device (0600 local state) · Supports PDF, DOCX, TXT, MD</span>
+  </div>
+  <div class="resume-slots">{''.join(slot_cards)}</div>
+  <details class="quick-resume-disclosure"{' open' if resume.strip() or not resumes else ''}>
+    <summary>Quick resume text (optional single-text override)</summary>
+    <form action="/resume" method="post">
+      {return_field(target)}
+      <label for="resume-text">Resume text</label>
+      <textarea id="resume-text" name="resume" rows="4" spellcheck="false">{escape(resume)}</textarea>
+      <p class="meta">Saved locally and used for criterion-by-criterion fit details. Save an empty field to clear it.</p>
+      <button class="primary">Save resume</button>
+    </form>
+  </details>
+</section>"""
 
 
-def _parse_search_query(search):
-    """Parse search text into OR-groups of required terms plus excluded terms."""
-    groups = []
-    current = []
-    excluded = []
-    for match in SEARCH_TOKEN_RE.finditer(search):
-        neg_quote, quoted, bare = match.groups()
-        if quoted is not None:
-            term = quoted.casefold().strip()
-            if not term:
-                continue
-            if neg_quote:
-                excluded.append(term)
-            else:
-                current.append(term)
-            continue
-        if bare == "OR" and current:
-            groups.append(current)
-            current = []
-            continue
-        term = bare.casefold()
-        if term.startswith("-") and len(term) > 1:
-            excluded.append(term[1:])
-        elif term:
-            current.append(term)
-    if current:
-        groups.append(current)
-    return groups, excluded
-
-
-def _matches_search(job, groups, excluded):
-    if not groups and not excluded:
-        return True
-    haystack = _search_haystack(job)
-    if any(_term_matches(term, haystack) for term in excluded):
-        return False
-    if not groups:
-        return True
-    return any(all(_term_matches(term, haystack) for term in group) for group in groups)
-
-
-def catalog_section(jobs, resume, path, query, now):
+def catalog_section(jobs, resume, path, query, now, *, resumes=None):
+    resumes = resumes or {}
     jobs = dedupe_listings(jobs)
     jobs = [job for job in jobs if not job.get("dismissed")]
     if path != "/saved":
@@ -679,44 +813,49 @@ def catalog_section(jobs, resume, path, query, now):
                 and all(source.startswith("unstop:") for source in job["sources"])
             )
         ]
+
+    # Normalize every job's track cleanly across the 4 subcategories.
+    normalized_jobs = []
+    for job in jobs:
+        track = classify_track(job)
+        enriched = {**job, "category": track}
+        normalized_jobs.append(enriched)
+    jobs = normalized_jobs
+
     if path == "/internships":
-        jobs = [
-            job for job in jobs
-            if job.get("employment") in INTERNSHIP_TYPES and is_specialized_category(job)
-        ]
+        jobs = [job for job in jobs if job.get("employment") in INTERNSHIP_TYPES]
     elif path == "/jobs":
-        jobs = [
-            job for job in jobs
-            if job.get("employment") not in INTERNSHIP_TYPES and is_specialized_category(job)
-        ]
-    elif path == "/remote":
-        jobs = [job for job in jobs if is_remote_listing(job)]
-    elif path == "/paid-work":
-        jobs = [
-            job for job in jobs
-            if not job["stale"]
-            and job.get("employment") in {"contract", "part-time"}
-            and job.get("eligibility") in {"worldwide", "india", "uncertain"}
-            and is_remote_listing(job)
-            and matches_pay(job, "paid")
-        ]
+        jobs = [job for job in jobs if job.get("employment") not in INTERNSHIP_TYPES]
+
     active_filters = FILTERS if path == "/saved" else {
         key: label for key, label in FILTERS.items() if key != "applied"
     }
     selected = {key: query.get(key, [""])[0] for key in active_filters}
+    if selected.get("category") == "machine-learning":
+        selected["category"] = "ai-agents"
     selected["employment"] = employment_group(selected["employment"])
-    sort = query.get("sort", [DEFAULT_SORT])[0] or DEFAULT_SORT
+
+    search = query.get("q", [""])[0]
+    parsed_search = parse_search_query(search)
+
+    raw_sort = query.get("sort", [""])[0]
+    if raw_sort:
+        sort = raw_sort
+    elif not parsed_search.is_empty:
+        sort = "relevance"
+    else:
+        sort = DEFAULT_SORT
     if sort not in SORT_OPTIONS:
         raise ValueError("Invalid sort mode")
+
     raw_seed = query.get("seed", [""])[0]
     if raw_seed and not SEED_RE.fullmatch(raw_seed):
         raise ValueError("Invalid random seed")
     seed = (raw_seed or secrets.token_hex(6)) if sort == "random" else ""
-    search = query.get("q", [""])[0]
-    search_groups, search_excluded = _parse_search_query(search)
+
     options = {
         key: {str(job[key]) for job in jobs if job.get(key)}
-        for key in ("category", "eligibility", "employment")
+        for key in ("eligibility", "employment")
     }
     options["source"] = {source for job in jobs for source in job.get("sources", ()) if source}
     statuses = {"current", "stale"}
@@ -725,6 +864,8 @@ def catalog_section(jobs, resume, path, query, now):
         statuses.add("expired")
     options.update(applied={"applied", "not-applied"}, freshness=statuses)
     ordered_options = {
+        "category": TRACK_CATEGORIES,
+        "work_mode": WORK_MODE_FILTER_OPTIONS,
         "experience": EXPERIENCE_FILTER_OPTIONS,
         "pay": PAY_FILTER_OPTIONS,
         "posted": POSTED_FILTER_OPTIONS,
@@ -750,7 +891,8 @@ def catalog_section(jobs, resume, path, query, now):
     )
     controls.append(f'<label>Sort by<select name="sort">{sort_choices}</select></label>')
 
-    matched = []
+    # Pre-filter by non-category filters + search so track tab counts stay accurate for the active query!
+    pre_track_matched = []
     for job in jobs:
         fields = {
             **job,
@@ -761,8 +903,10 @@ def catalog_section(jobs, resume, path, query, now):
         if any(
             value and fields.get(key) != value
             for key, value in selected.items()
-            if key not in {"source", "experience", "pay", "posted"}
+            if key not in {"category", "work_mode", "source", "experience", "pay", "posted"}
         ):
+            continue
+        if selected["work_mode"] and not matches_work_mode(job, selected["work_mode"]):
             continue
         if selected["source"] and selected["source"] not in job.get("sources", ()):
             continue
@@ -772,12 +916,39 @@ def catalog_section(jobs, resume, path, query, now):
             continue
         if selected["posted"] and not matches_posted(job, selected["posted"], publication, now):
             continue
-        if _matches_search(job, search_groups, search_excluded):
-            matched.append(job)
+
+        resume_match = score_job_against_resumes(job, resumes, job_track=job["category"]) if resumes else None
+        matched_skills = (
+            resume_match["matched_skills"].get(resume_match["best_track"], [])
+            if resume_match and resume_match.get("best_track")
+            else None
+        )
+        ok, search_score = evaluate_search(job, parsed_search, matched_skills=matched_skills)
+        if not ok:
+            continue
+
+        scored_job = {
+            **job,
+            "_search_score": search_score,
+            "_resume_match": resume_match,
+            "_resume_score": (resume_match["best_score"] if resume_match else 0),
+        }
+        pre_track_matched.append(scored_job)
+
+    track_counts = {slug: 0 for slug in TRACK_CATEGORIES}
+    for job in pre_track_matched:
+        track_counts[job["category"]] = track_counts.get(job["category"], 0) + 1
+
+    if selected["category"]:
+        matched = [job for job in pre_track_matched if job["category"] == selected["category"]]
+    else:
+        matched = pre_track_matched
 
     results = sort_entries(matched, sort, publication, seed=seed)
     filters = {key: value for key, value in {"q": search, **selected}.items() if value}
-    if sort != DEFAULT_SORT:
+    if sort != DEFAULT_SORT and not (sort == "relevance" and not raw_sort and not parsed_search.is_empty):
+        filters["sort"] = sort
+    elif raw_sort and sort != DEFAULT_SORT:
         filters["sort"] = sort
     first = page_url(path, filters)
     page_filters = {**filters, "seed": seed} if seed else filters
@@ -789,41 +960,35 @@ def catalog_section(jobs, resume, path, query, now):
         cursor = cursor_fn(results[PAGE_SIZE - 1])
         next_page = escape(page_url(path, {**page_filters, "after": cursor}))
         next_link = f'<a class="button" id="load-more" href="{next_page}">Load more</a>'
-    cards = "".join(listing(job, resume, target, now) for _, job in results[:PAGE_SIZE])
+    cards = "".join(listing(job, resume, target, now, resumes=resumes) for _, job in results[:PAGE_SIZE])
     previous = f'<a href="{escape(first)}">Back to first page</a>' if after else ""
     shuffle_link = (
         f'<a class="button shuffle-button" href="{escape(first)}">Shuffle order</a>'
         if sort == "random" else ""
     )
     seed_attr = f' data-seed="{escape(seed)}"' if seed else ""
+    track_tabs = _track_tabs_html(path, filters, selected["category"], track_counts)
+
     return f"""
+{track_tabs}
 <section class="panel" aria-label="Catalog filters">
   <form class="filters" method="get" action="{path}">
-    <label class="search">Search listings<input type="search" name="q" value="{escape(search)}" placeholder="Keywords, skills, OR, -exclude"></label>
+    <label class="search">Search listings<input type="search" name="q" value="{escape(search)}" placeholder='Keywords, "phrases", OR, -exclude, loc:'></label>
     {''.join(controls)}
     <div class="actions"><button class="primary">Search</button><a href="{path}">Reset</a></div>
   </form>
 </section>
 <section id="listings-section" aria-labelledby="listings-heading"{seed_attr}>
-  <div class="toolbar"><h2 id="listings-heading">Listings</h2><div class="toolbar-meta"><p class="meta">{escape(SORT_OPTIONS[sort])}</p>{shuffle_link}</div></div>
+  <div class="toolbar"><h2 id="listings-heading">Listings ({len(matched)})</h2><div class="toolbar-meta"><p class="meta">{escape(SORT_OPTIONS[sort])}</p>{shuffle_link}</div></div>
   <div id="listing-results">{cards}</div>
   {'' if cards else '<p class="panel">No listings match this search.</p>'}
   <div class="actions pagination">{previous}{next_link}</div>
   <p id="page-status" role="status" tabindex="-1"></p>
 </section>
-<section class="panel" id="resume">
-  <h2>Resume</h2>
-  <form action="/resume" method="post">
-    {return_field(target)}
-    <label for="resume-text">Resume text</label>
-    <textarea id="resume-text" name="resume" rows="5" spellcheck="false">{escape(resume)}</textarea>
-    <p class="meta">Saved locally and used to assess listing fit. Save an empty field to clear it.</p>
-    <button class="primary">Save resume</button>
-  </form>
-</section>"""
+{_resume_panel_html(resume, resumes, target)}"""
 
 
-def workspace_page(path, jobs, resume, query, dashboard=None):
+def workspace_page(path, jobs, resume, query, dashboard=None, *, resumes=None):
     now = time()
     title = VIEWS.get(path, "All listings")
     nav = []
@@ -842,8 +1007,8 @@ def workspace_page(path, jobs, resume, query, dashboard=None):
     if path == "/":
         heading = ""
     elif path != "/sources":
-        heading += '<a href="#resume">Resume</a>'
-    catalog = catalog_section(jobs, resume, path, query, now) if path != "/sources" else ""
+        heading += '<a href="#resume">Resumes</a>'
+    catalog = catalog_section(jobs, resume, path, query, now, resumes=resumes) if path != "/sources" else ""
     health = sources_section(*dashboard, path, now) if dashboard is not None else ""
     brand = '<h1>Internship Finder</h1>' if path == "/" else '<a class="brand" href="/">Internship Finder</a>'
     return f"""<!doctype html>
@@ -944,35 +1109,50 @@ class CatalogHandler(BaseHTTPRequestHandler):
                 dashboard = (*product.source_dashboard(store.sources()), store.current_catalog_counts()
                              ) if path in {"/", "/sources"} else None
             resume = product.read_resume() if path != "/sources" else ""
-            page = workspace_page(path, jobs, resume, parameters, dashboard)
+            resumes = product.read_resumes() if path != "/sources" else {}
+            page = workspace_page(path, jobs, resume, parameters, dashboard, resumes=resumes)
         except ValueError:
             self.respond(HTTPStatus.BAD_REQUEST, "Invalid search or page")
             return
         self.respond(HTTPStatus.OK, page, content_type="text/html")
 
-    def parse_form(self):
+    def _read_body(self, max_bytes):
         lengths = self.headers.get_all("Content-Length", [])
         if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1:
             raise ValueError("Expected one Content-Length")
         length = int(lengths[0])
-        if not 0 <= length <= MAX_FORM_BYTES:
-            raise ValueError("Invalid form size")
-        if length and self.headers.get_content_type() != "application/x-www-form-urlencoded":
-            raise ValueError("Invalid form content type")
+        if not 0 <= length <= max_bytes:
+            raise ValueError("Invalid request size")
         data = self.rfile.read(length)
         if len(data) != length:
-            raise ValueError("Incomplete form")
+            raise ValueError("Incomplete request body")
+        return data
+
+    def parse_form(self):
+        data = self._read_body(MAX_FORM_BYTES)
+        if data and self.headers.get_content_type() != "application/x-www-form-urlencoded":
+            raise ValueError("Invalid form content type")
         fields = parse_qs(data.decode("utf-8"), keep_blank_values=True, max_num_fields=8, errors="strict")
         if any(len(values) != 1 for values in fields.values()):
             raise ValueError("Repeated form field")
         return {key: values[0] for key, values in fields.items()}
+
+    def parse_resume_upload(self):
+        ctype = self.headers.get_content_type()
+        if ctype == "application/json":
+            data = self._read_body(MAX_UPLOAD_BYTES)
+            obj = json.loads(data.decode("utf-8"))
+            if not isinstance(obj, dict):
+                raise ValueError("Expected JSON object")
+            return obj
+        return self.parse_form()
 
     def do_POST(self):
         if (not self.valid_host()
                 or self.headers.get_all("Origin", []) != [f"http://{self.headers['Host']}"]):
             self.respond(HTTPStatus.FORBIDDEN, "Invalid Host or Origin")
             return
-        if self.path not in {"/applied", "/save", "/dismiss", "/resume", "/refresh"}:
+        if self.path not in {"/applied", "/save", "/dismiss", "/resume", "/resume/upload", "/refresh"}:
             self.respond(HTTPStatus.NOT_FOUND, "Page not found")
             return
 
@@ -980,48 +1160,87 @@ class CatalogHandler(BaseHTTPRequestHandler):
         as_json = self.wants_json()
         payload = None
         try:
-            fields = self.parse_form()
-            location = form_destination(fields.get("return_to", "/sources" if self.path == "/refresh" else "/"))
-            if self.path in {"/applied", "/save", "/dismiss"}:
-                field = {"/applied": "applied", "/save": "saved", "/dismiss": "dismissed"}[self.path]
-                if fields[field] not in {"0", "1"}:
-                    raise ValueError("Invalid listing state")
-                value = fields[field] == "1"
-                with product.store() as store:
-                    update = {
-                        "applied": store.set_applied,
-                        "saved": store.set_saved,
-                        "dismissed": store.set_dismissed,
-                    }[field]
-                    update(fields["url"], value)
-                    state = store.get_job_state(fields["url"])
-                if state is None:
-                    if as_json:
-                        self.respond(
-                            HTTPStatus.NOT_FOUND,
-                            json.dumps({"ok": False, "error": "Listing not found"}),
-                            content_type="application/json",
-                        )
-                        return
+            if self.path == "/resume/upload":
+                fields = self.parse_resume_upload()
+                location = form_destination(str(fields.get("return_to") or "/")) + "#resume"
+                track = str(fields.get("track") or "")
+                if track not in RESUME_TRACKS:
+                    raise ValueError(f"Invalid resume track: {track!r}")
+                if str(fields.get("clear") or "") in {"1", "true", "True"} or fields.get("clear") is True:
+                    product.clear_resume_slot(track)
+                    payload = {"ok": True, "track": track, "cleared": True}
                 else:
+                    filename = str(fields.get("filename") or "")
+                    if "content_base64" in fields:
+                        raw_b64 = str(fields["content_base64"])
+                        try:
+                            raw_bytes = base64.b64decode(raw_b64, validate=True)
+                        except (binascii.Error, ValueError) as error:
+                            raise ValueError("Invalid base64 resume payload") from error
+                        if len(raw_bytes) > MAX_RESUME_BYTES:
+                            raise ValueError("Resume file exceeds size limit")
+                        extracted = extract_resume_bytes(raw_bytes, filename)
+                    else:
+                        extracted = str(fields.get("text") or "").strip()
+                        if not extracted:
+                            raise ValueError("Resume text is empty")
+                    record = product.save_resume_slot(track, extracted, filename=filename)
                     payload = {
                         "ok": True,
-                        "url": state["url"],
-                        "applied": state["applied"],
-                        "saved": state["saved"],
-                        "dismissed": state["dismissed"],
+                        "track": track,
+                        "filename": record.get("filename", ""),
+                        "skills": record.get("skills", []),
                     }
-            elif self.path == "/resume":
-                product.save_resume(fields["resume"])
-                location += "#resume"
-                payload = {"ok": True}
             else:
-                destination = "/" if location == "/" else "/sources"
-                outcome = refresh_safely(product, force=True)
-                location = page_url(destination, {"refresh": outcome}) + "#sources"
-                payload = {"ok": True, "outcome": outcome}
-        except (KeyError, ValueError):
-            self.respond(HTTPStatus.BAD_REQUEST, "Invalid form")
+                fields = self.parse_form()
+                location = form_destination(fields.get("return_to", "/sources" if self.path == "/refresh" else "/"))
+                if self.path in {"/applied", "/save", "/dismiss"}:
+                    field = {"/applied": "applied", "/save": "saved", "/dismiss": "dismissed"}[self.path]
+                    if fields[field] not in {"0", "1"}:
+                        raise ValueError("Invalid listing state")
+                    value = fields[field] == "1"
+                    with product.store() as store:
+                        update = {
+                            "applied": store.set_applied,
+                            "saved": store.set_saved,
+                            "dismissed": store.set_dismissed,
+                        }[field]
+                        update(fields["url"], value)
+                        state = store.get_job_state(fields["url"])
+                    if state is None:
+                        if as_json:
+                            self.respond(
+                                HTTPStatus.NOT_FOUND,
+                                json.dumps({"ok": False, "error": "Listing not found"}),
+                                content_type="application/json",
+                            )
+                            return
+                    else:
+                        payload = {
+                            "ok": True,
+                            "url": state["url"],
+                            "applied": state["applied"],
+                            "saved": state["saved"],
+                            "dismissed": state["dismissed"],
+                        }
+                elif self.path == "/resume":
+                    product.save_resume(fields["resume"])
+                    location += "#resume"
+                    payload = {"ok": True}
+                else:
+                    destination = "/" if location == "/" else "/sources"
+                    outcome = refresh_safely(product, force=True)
+                    location = page_url(destination, {"refresh": outcome}) + "#sources"
+                    payload = {"ok": True, "outcome": outcome}
+        except (KeyError, ValueError, RuntimeError) as error:
+            if as_json:
+                self.respond(
+                    HTTPStatus.BAD_REQUEST,
+                    json.dumps({"ok": False, "error": str(error) or "Invalid request"}),
+                    content_type="application/json",
+                )
+                return
+            self.respond(HTTPStatus.BAD_REQUEST, str(error) or "Invalid form")
             return
         except (OSError, sqlite3.Error):
             logging.exception("Could not update local data")
@@ -1060,8 +1279,6 @@ def scheduled_refresh(product, stop):
 def serve(product, port=8765):
     stop = Event()
     with CatalogServer(product, port) as server:
-        with product.store() as store:
-            import_openings(store)
         worker = Thread(target=scheduled_refresh, args=(product, stop), daemon=True)
         worker.start()
         print(f"Internship Finder is listening on http://127.0.0.1:{server.server_port}", flush=True)
